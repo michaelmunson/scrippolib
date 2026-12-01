@@ -1,5 +1,6 @@
 # scrippolib
 
+
 The package manager for [scrippo](../scriptopotamus) files. It replaces the
 `scrippo -i` / `-ls` / `-rm` commands, and it now owns `scrippo -n` as `scrippolib new`.
 
