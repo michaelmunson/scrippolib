@@ -133,7 +133,15 @@ fn configure_prints_and_sets_the_registry() {
     let f = Fixture::new();
     assert!(f.ok(&["configure"]).contains("registry=https://github.com/michaelmunson/scrippolib-registry"));
     f.ok(&["configure", "registry=https://example.com/reg"]);
-    assert_eq!(f.ok(&["configure"]), "registry=https://example.com/reg\n");
+    assert_eq!(f.ok(&["configure"]), "registry=https://example.com/reg\neditor=\n");
+    f.ok(&["configure", "editor=code --wait"]);
+    assert_eq!(
+        f.ok(&["configure"]),
+        "registry=https://example.com/reg\neditor=code --wait\n"
+    );
+    f.ok(&["configure", "editor="]);
+    assert!(f.ok(&["configure"]).ends_with("editor=\n"));
+    f.fails(&["configure", "editor=a\nb"], "editor must be");
     f.fails(&["configure", "color=blue"], "unknown config key 'color'");
     f.fails(&["configure", "registry"], "expected key=value");
     f.fails(&["configure", "registry="], "registry must be");
@@ -336,7 +344,7 @@ fn install_hooks_run_around_publication() {
 fn help_and_version() {
     let f = Fixture::new();
     let help = f.ok(&["--help"]);
-    for command in ["init", "new", "install", "update", "uninstall", "list", "info", "configure"] {
+    for command in ["init", "new", "edit", "delete", "install", "update", "uninstall", "list", "info", "configure"] {
         assert!(help.contains(command), "{command}: {help}");
     }
     assert!(f.ok(&["--version"]).starts_with("scrippolib "));
@@ -521,7 +529,7 @@ fn the_scrippo_wrapper_validates_arguments_then_delegates_to_core() {
     };
     assert!(text(&run(&["--version"])).starts_with("scrippolib "));
     let help = text(&run(&["--help"]));
-    for command in ["init", "new", "install", "update", "uninstall", "list", "info", "configure"] {
+    for command in ["init", "new", "edit", "delete", "install", "update", "uninstall", "list", "info", "configure"] {
         assert!(help.contains(command), "{command}: {help}");
     }
     let out = run(&["install"]);
@@ -542,6 +550,14 @@ fn the_scrippo_wrapper_validates_arguments_then_delegates_to_core() {
     assert!(!out.status.success() && text(&out).contains("package"), "{}", text(&out));
     assert!(run(&["configure", "registry=/tmp/reg"]).status.success());
     assert!(text(&run(&["configure"])).contains("registry=/tmp/reg"));
+    assert!(run(&["configure", "editor=true --wait"]).status.success());
+    assert!(text(&run(&["configure"])).contains("editor=true --wait\n"));
+    let out = run(&["edit", "wrapped"]);
+    assert!(out.status.success(), "{}", text(&out));
+    // No input, so the confirmation is declined.
+    let out = run(&["delete", "-g", "wrapped_script"]);
+    assert!(out.status.success() && text(&out).contains("kept"), "{}", text(&out));
+    assert!(f.home.join("scripts/wrapped_script.scrippo").is_file());
 }
 
 #[test]
@@ -623,4 +639,148 @@ fn new_files_are_installable_as_they_are() {
     assert!(out.contains("mylib@0.1.0") && out.contains("hello@0.1.0"), "{out}");
     assert!(f.home.join("lib/mylib.bash").is_file());
     assert!(f.home.join("scripts/hello.scrippo").exists());
+}
+
+/// Run with `input` on stdin.
+fn answer(f: &Fixture, args: &[&str], input: &str) -> Output {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_scrippolib-core"))
+        .current_dir(&f.project)
+        .env("SCRIPPO_HOME", &f.home)
+        .env("SCRIPPOLIB_CONFIG", f.root.join("scrippolib.config"))
+        .env("SCRIPPO_CONFIG", f.root.join("scrippo.config"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The command may exit without reading, closing the pipe.
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn delete_asks_first_in_both_scopes() {
+    let f = Fixture::new();
+    f.init();
+    for global in [&[][..], &["-g"][..]] {
+        f.ok(&[&["new", "package", "thing"], global].concat());
+        let file = if global.is_empty() { f.lib() } else { f.home.join("lib") }.join("thing.scrippo");
+        let delete = [&["delete", "thing"], global].concat();
+        for refusal in ["", "\n", "n\n", "nope\n"] {
+            let out = answer(&f, &delete, refusal);
+            assert!(out.status.success() && text(&out).contains("[y/N]"), "{}", text(&out));
+            assert!(text(&out).contains("kept"), "{}", text(&out));
+            assert!(file.is_file());
+        }
+        let out = answer(&f, &delete, "y\n");
+        assert!(out.status.success() && text(&out).contains("deleted"), "{}", text(&out));
+        assert!(!file.exists());
+    }
+    f.fails(&["delete", "thing"], "no package or script named 'thing' here");
+    f.fails(&["delete", "-g", "thing"], "no package or script named 'thing' globally");
+    f.fails(&["delete", "../thing"], "invalid name");
+}
+
+#[test]
+fn delete_asks_about_each_file_sharing_a_name_and_stays_in_scope() {
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["new", "package", "twin"]);
+    f.ok(&["new", "script", "twin"]);
+    f.ok(&["new", "script", "-g", "twin"]);
+    let out = answer(&f, &["delete", "twin.scrippo"], "n\nyes\n");
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(f.lib().join("twin.scrippo").is_file());
+    assert!(!f.project.join("twin.scrippo").exists());
+    assert!(f.home.join("scripts/twin.scrippo").is_file());
+}
+
+#[test]
+fn edit_and_delete_leave_installed_entries_alone() {
+    let f = Fixture::new();
+    f.init();
+    let registry = f.registry();
+    registry.entry("package", "util", "1.0.0", "util() -> \"u\"\n");
+    registry.entry("script", "deploy", "1.0.0", ".main()\n  -> \"d\"\n");
+    f.ok(&["install", "util"]);
+    f.ok(&["install", "deploy"]);
+    f.ok(&["install", "-g", "deploy"]);
+    for command in ["edit", "delete"] {
+        for args in [&[command, "util"][..], &[command, "deploy"], &[command, "-g", "deploy"]] {
+            let out = answer(&f, args, "y\n");
+            assert!(!out.status.success(), "{args:?}: {}", text(&out));
+            assert!(text(&out).contains("was installed by scrippolib"), "{args:?}: {}", text(&out));
+        }
+    }
+    assert!(f.lib().join("util.bash").is_file());
+    assert!(f.project.join("deploy.scrippo").exists());
+    assert!(f.home.join("scripts/deploy.scrippo").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn edit_opens_the_scrippolib_editor_over_scrippos_and_asks_between_matches() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["new", "package", "twin"]);
+    let editor = f.root.join("editor");
+    let log = f.root.join("edited");
+    fs::write(&editor, format!("#!/bin/bash\nprintf '%s\\n' \"$@\" > '{}'\n", log.display())).unwrap();
+    fs::set_permissions(&editor, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(f.root.join("scrippo.config"), "editor=false\n").unwrap();
+    f.ok(&["configure", &format!("editor='{}' --wait", editor.display())]);
+
+    let out = answer(&f, &["edit", "twin"], "");
+    assert!(out.status.success(), "{}", text(&out));
+    let package = f.lib().join("twin.scrippo");
+    assert_eq!(fs::read_to_string(&log).unwrap(), format!("--wait\n{}\n", package.display()));
+
+    // `new` uses it too.
+    let out = answer(&f, &["new", "script", "twin"], "");
+    assert!(out.status.success(), "{}", text(&out));
+    let script = f.project.join("twin.scrippo");
+    assert_eq!(fs::read_to_string(&log).unwrap(), format!("--wait\n{}\n", script.display()));
+
+    let out = answer(&f, &["edit", "twin"], "2\n");
+    assert!(out.status.success() && text(&out).contains("edit which? [1-2]"), "{}", text(&out));
+    assert_eq!(fs::read_to_string(&log).unwrap(), format!("--wait\n{}\n", script.display()));
+    fs::remove_file(&log).unwrap();
+    for input in ["", "0\n", "3\n", "x\n"] {
+        let out = answer(&f, &["edit", "twin"], input);
+        assert!(!out.status.success() && text(&out).contains("nothing selected"), "{}", text(&out));
+        assert!(!log.exists());
+    }
+    f.fails(&["edit", "absent"], "no package or script named 'absent' here");
+}
+
+#[test]
+fn a_detected_editor_is_not_opened_without_a_terminal() {
+    let f = Fixture::new();
+    f.init();
+    let out = answer(&f, &["new", "script", "quiet"], "");
+    assert!(out.status.success(), "{}", text(&out));
+    let out = answer(&f, &["edit", "quiet"], "");
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("scrippolib configure editor="), "{}", text(&out));
+}
+
+#[test]
+fn list_prints_a_table() {
+    let f = Fixture::new();
+    f.init();
+    let registry = f.registry();
+    registry.entry("package", "util", "1.0.0", "util() -> \"u\"\n");
+    f.ok(&["install", "util"]);
+    assert_eq!(
+        f.ok(&["list"]),
+        "┌──────┬─────────┬─────────┬──────────┐\n\
+         │ NAME │ VERSION │ KIND    │ SOURCE   │\n\
+         ├──────┼─────────┼─────────┼──────────┤\n\
+         │ util │ 1.0.0   │ package │ registry │\n\
+         └──────┴─────────┴─────────┴──────────┘\n"
+    );
 }

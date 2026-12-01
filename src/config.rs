@@ -10,12 +10,15 @@ pub const DEFAULT_REGISTRY: &str = "https://github.com/michaelmunson/scrippolib-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub registry: String,
+    /// Command that opens a file for editing; empty means detect one.
+    pub editor: String,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             registry: DEFAULT_REGISTRY.to_string(),
+            editor: String::new(),
         }
     }
 }
@@ -71,13 +74,19 @@ impl Config {
                 }
                 self.registry = value.to_string();
             }
-            _ => bail!("unknown config key '{key}' (expected registry)"),
+            "editor" => {
+                if value.contains(['\n', '\r']) {
+                    bail!("editor must be a single-line command");
+                }
+                self.editor = value.to_string();
+            }
+            _ => bail!("unknown config key '{key}' (expected registry or editor)"),
         }
         Ok(())
     }
 
     pub fn display(&self) -> String {
-        format!("registry={}\n", self.registry)
+        format!("registry={}\neditor={}\n", self.registry, self.editor)
     }
 }
 
