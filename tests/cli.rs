@@ -371,7 +371,7 @@ fn package_compilation_never_runs_raw_bash_or_command_substitutions() {
 fn repository_dependencies_and_the_standard_library_compile_inside_the_sandbox() {
     let f = Fixture::new();
     f.init();
-    let repo = package_repo(&f, "@import nested\n@import scrippo/std/types\ngreet()\n  nested\n");
+    let repo = package_repo(&f, "@import nested\n@import scrippo/types\ngreet()\n  nested\n");
     fs::write(repo.0.join("nested.scrippo"), "@info\n  --name nested --version 1.0.0 --package\nnested() -> dependency\n").unwrap();
     git(&repo.0, &["add", "."]);
     git(&repo.0, &["commit", "-qm", "nested"]);

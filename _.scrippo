@@ -5,12 +5,12 @@
      --description "description"
      --autoload enable
 
-@import scrippo/std
+@import scrippo/*
 
 .version()
      .get()
           cargo pkgid | sed -E 's/.*#([^:]+).*/\1/'
-     .bump(bump<str {patch minor major}> [message<str="Bump Version">])
+     .bump(bump<str {patch minor major}> [message<str>])
           prt "Current Version:" -s yellow "$(version get)"
           prt "Bump:" -s green "$bump"
           input --confirm "Bump Version?" -v answer
@@ -18,7 +18,9 @@
                throw 1 "Bump Version Aborted"
           cargo set-version --bump $bump
           new_version<str>="$(version get)"
-          [[ -n $message ]] || message="$new_version / $bump"
+          jq -r '.version = "'"$new_version"'"' <<< $(cat ./dev/vscode-ext/package.json) > ./dev/vscode-ext/package.json.tmp
+          mv ./dev/vscode-ext/package.json.tmp ./dev/vscode-ext/package.json
+          [[ -n $message ]] || message="$bump($new_version)"
           git status
           input "Commit: $message" --confirm  -v answer
           if ! $answer
@@ -29,15 +31,19 @@
           if ! $answer
                throw 1 "Push Aborted"
           git push
+          git tag $new_version
+
      .set(version<str>)
           if $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$
                cargo set-version $version
           else
                throw 1 "Invalid version: $version"
 
-.build()
-     make build
-
+.build([--release])
+     if $release
+          make build-release
+     else
+          make build
 .install(
      [--sudo]
 )

@@ -2,7 +2,7 @@
 
 # `scrippolib` is a scrippo script (cli/scrippolib.scrippo) compiled to bash, wrapping the
 # `scrippolib-core` Rust binary that sits next to it. Compiling it needs `scrippo-core`.
-SCRIPPO_CORE ?= ../scriptopotamus/target/debug/scrippo-core
+SCRIPPO_CORE ?= scrippo-core
 
 define wrapper
 $(SCRIPPO_CORE) -c cli/scrippolib.scrippo > target/$(1)/scrippolib.tmp
