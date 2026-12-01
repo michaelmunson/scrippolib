@@ -63,12 +63,12 @@ impl Fixture {
 struct Registry(PathBuf);
 
 impl Registry {
-    fn entry(&self, kind: &str, name: &str, version: &str, body: &str) {
-        let dir = self.0.join(format!("{kind}s/{name}"));
+    fn entry(&self, name: &str, version: &str, body: &str) {
+        let dir = self.0.join(name);
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join(format!("{name}.scrippo")),
-            format!("@info\n  --name {name} --version {version} --description \"The {name} {kind}\" --{kind}\n{body}"),
+            format!("@info\n  --name {name} --version {version} --description \"The {name} file\"\n{body}"),
         )
         .unwrap();
     }
@@ -89,7 +89,20 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(output.status.success(), "{}", text(&output));
 }
 
-/// A Git repository with a `greet` package and a `hello` script at `version`, tagged `v<version>`.
+/// Compile `file` and run it with `args`, returning what it printed.
+fn compiled_output(file: &Path, args: &[&str]) -> String {
+    let bash = scriptopotamus::compile_file(file).unwrap();
+    let output = Command::new("bash")
+        .args(["-c", &bash, "test"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// A Git repository with `greet` and `hello` at `version`, tagged `v<version>`. They declare
+/// the old `--package` and `--script` flags, which must keep working.
 struct Repo(PathBuf);
 
 impl Repo {
@@ -117,15 +130,15 @@ impl Repo {
 }
 
 #[test]
-fn init_creates_the_project_environment_and_local_packages_require_it() {
+fn init_creates_the_project_environment_and_local_installs_require_it() {
     let f = Fixture::new();
     let registry = f.registry();
-    registry.entry("package", "util", "1.0.0", "util() -> \"u\"\n");
+    registry.entry("util", "1.0.0", "util() -> \"u\"\n");
     f.fails(&["install", "util"], "run `scrippolib init`");
     assert!(f.ok(&["init"]).contains("initialized"));
     assert!(f.project.join(".scrippo").is_dir());
     f.ok(&["install", "util"]);
-    assert!(f.lib().join("util.bash").is_file());
+    assert!(f.lib().join("util.scrippo").is_symlink());
 }
 
 #[test]
@@ -152,36 +165,35 @@ fn registry_names_install_update_list_info_and_uninstall() {
     let f = Fixture::new();
     f.init();
     let registry = f.registry();
-    registry.entry("package", "util", "1.0.0", "util() -> \"one\"\n");
-    registry.entry("script", "deploy", "0.2.0", ".main()\n  -> \"deploy\"\n");
+    registry.entry("util", "1.0.0", "util() -> \"one\"\n");
+    registry.entry("deploy", "0.2.0", ".main()\n  -> \"deploy\"\n");
 
     assert!(f.ok(&["info", "util"]).contains("installed:   no"));
 
     f.ok(&["install", "util"]);
     f.ok(&["install", "deploy"]);
     let list = f.ok(&["list"]);
-    assert!(list.contains("util") && list.contains("package"), "{list}");
-    assert!(list.contains("deploy") && list.contains("script"), "{list}");
-    assert!(f.project.join("deploy.scrippo").is_symlink());
-    assert!(f.project.join(".scrippo/.scrippolib/packages/util/content/install.json").is_file());
-    assert!(f.project.join(".scrippo/.scrippolib/scripts/deploy/content/install.json").is_file());
-    assert!(!f.project.join(".scrippo-installed").exists());
+    assert!(list.contains("util") && list.contains("deploy"), "{list}");
+    assert!(f.lib().join("deploy.scrippo").is_symlink());
+    assert!(f.project.join(".scrippo/.scrippolib/installs/util/content/install.json").is_file());
+    assert!(!f.project.join("deploy.scrippo").exists());
     let info = f.ok(&["info", "util"]);
     assert!(info.contains("version:     1.0.0") && info.contains("source:      registry"), "{info}");
+    assert!(!info.contains("kind:"), "{info}");
     f.fails(&["install", "util"], "use `scrippolib update util`");
 
     assert!(f.ok(&["update", "util"]).contains("up to date"));
-    registry.entry("package", "util", "1.1.0", "util() -> \"two\"\n");
+    registry.entry("util", "1.1.0", "util() -> \"two\"\n");
     let out = f.ok(&["update"]);
-    assert!(out.contains("updated package util@1.1.0 (was 1.0.0)"), "{out}");
+    assert!(out.contains("updated util@1.1.0 (was 1.0.0)"), "{out}");
     assert!(out.contains("deploy is up to date"), "{out}");
-    assert!(fs::read_to_string(f.lib().join("util.bash")).unwrap().contains("two"));
+    assert!(fs::read_to_string(f.lib().join("util.scrippo")).unwrap().contains("two"));
     assert!(f.ok(&["list"]).contains("1.1.0"));
 
     f.ok(&["uninstall", "util"]);
     f.ok(&["uninstall", "deploy"]);
-    assert!(!f.lib().join("util.bash").exists());
-    assert!(!f.project.join("deploy.scrippo").exists());
+    assert!(!f.lib().join("util.scrippo").exists());
+    assert!(!f.lib().join("deploy.scrippo").exists());
     assert_eq!(f.ok(&["list"]), "");
     f.fails(&["uninstall", "util"], "not installed here: util");
     f.fails(&["install", "missing"], "'missing' was not found in registry");
@@ -191,17 +203,18 @@ fn registry_names_install_update_list_info_and_uninstall() {
 fn global_scope_follows_scrippo_home_and_is_separate_from_local() {
     let f = Fixture::new();
     let registry = f.registry();
-    registry.entry("package", "util", "1.0.0", "util() -> \"u\"\n");
-    registry.entry("script", "deploy", "1.0.0", ".main()\n  -> \"d\"\n");
+    registry.entry("util", "1.0.0", "util() -> \"u\"\n");
+    registry.entry("deploy", "1.0.0", ".main()\n  -> \"d\"\n");
     f.ok(&["install", "-g", "util"]);
     f.ok(&["install", "--global", "deploy"]);
-    assert!(f.home.join("lib/util.bash").is_file());
-    assert!(f.home.join("scripts/deploy.scrippo").is_symlink());
+    assert!(f.home.join("lib/util.scrippo").is_symlink());
+    assert!(f.home.join("lib/deploy.scrippo").is_symlink());
+    assert!(!f.home.join("scripts").exists());
     assert!(f.ok(&["list", "-g"]).contains("util"));
     assert_eq!(f.ok(&["list"]), "");
     f.fails(&["uninstall", "util"], "not installed here");
     f.ok(&["uninstall", "-g", "util"]);
-    assert!(!f.home.join("lib/util.bash").exists());
+    assert!(!f.home.join("lib/util.scrippo").exists());
     assert!(f.ok(&["info", "-g", "deploy"]).contains("installed:"));
 }
 
@@ -214,16 +227,16 @@ fn git_repositories_install_the_highest_tag_and_update_to_newer_ones() {
     repo.release("1.10.0");
     let out = f.ok(&["install", repo.path()]);
     assert!(out.contains("greet@1.10.0") && out.contains("hello@1.10.0"), "{out}");
-    assert!(fs::read_to_string(f.lib().join("greet.bash")).unwrap().contains("1.10.0"));
+    let hello = f.lib().join("hello.scrippo");
+    assert_eq!(compiled_output(&hello, &["main"]), "1.10.0\n");
 
-    assert!(f.ok(&["update"]).matches("up to date").count() >= 2);
+    assert!(f.ok(&["update"]).contains("greet, hello is up to date"));
     repo.release("2.0.0");
+    // One source is one install, so updating either name updates both.
     let out = f.ok(&["update", "hello"]);
-    assert!(out.contains("updated script hello@2.0.0 (was v1.10.0)"), "{out}");
-    // `greet` is a separate group (package) and was left alone until updated.
-    assert!(fs::read_to_string(f.lib().join("greet.bash")).unwrap().contains("1.10.0"));
-    f.ok(&["update", "greet"]);
-    assert!(fs::read_to_string(f.lib().join("greet.bash")).unwrap().contains("2.0.0"));
+    assert!(out.contains("updated greet@2.0.0, hello@2.0.0 (was v1.10.0)"), "{out}");
+    assert_eq!(compiled_output(&hello, &["main"]), "2.0.0\n");
+    assert_eq!(compiled_output(&f.lib().join("greet.scrippo"), &["greet"]), "2.0.0\n");
     assert!(f.ok(&["list"]).contains("2.0.0"));
 }
 
@@ -234,7 +247,7 @@ fn explicit_tag_installs_that_version_only() {
     let repo = Repo::new(&f);
     repo.release("1.1.0");
     f.ok(&["install", "--tag", "v1.0.0", repo.path()]);
-    assert!(fs::read_to_string(f.lib().join("greet.bash")).unwrap().contains("1.0.0"));
+    assert_eq!(compiled_output(&f.lib().join("greet.scrippo"), &["greet"]), "1.0.0\n");
     f.fails(&["install", "--tag", "main", repo.path()], "--tag must be a stable version");
     f.fails(&["install", "--tag", "1.0.0", "util"], "--tag applies to Git repositories");
 }
@@ -244,16 +257,16 @@ fn directories_install_without_git_and_names_win_over_bare_directories() {
     let f = Fixture::new();
     f.init();
     let registry = f.registry();
-    registry.entry("package", "other", "1.0.0", "other() -> 1\n");
+    registry.entry("other", "1.0.0", "other() -> 1\n");
     let dir = f.project.join("tools");
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("tools.scrippo"), "@info\n  --name tools --version 3.1.4 --package\ntools() -> \"t\"\n").unwrap();
+    fs::write(dir.join("tools.scrippo"), "@info\n  --name tools --version 3.1.4\ntools() -> \"t\"\n").unwrap();
     // A bare `tools` is a registry name, not the directory.
     let output = f.run(&["install", "tools"]);
     assert!(!output.status.success());
     assert!(text(&output).contains("pass a path such as ./tools"), "{}", text(&output));
     f.ok(&["install", "./tools"]);
-    assert!(f.lib().join("tools.bash").is_file());
+    assert!(f.lib().join("tools.scrippo").is_symlink());
     assert!(f.ok(&["list"]).contains("3.1.4"));
     // The directory path is remembered as an absolute path for updates.
     fs::write(dir.join("tools.scrippo"), "@info\n  --name tools --version 3.2.0 --package\ntools() -> \"t2\"\n").unwrap();
@@ -272,10 +285,10 @@ fn failed_installs_and_updates_leave_the_previous_state_intact() {
     git(&repo.0, &["tag", "-a", "-m", "2", "v2.0.0"]);
     let output = f.run(&["update", "greet"]);
     assert!(!output.status.success(), "{}", text(&output));
-    assert!(fs::read_to_string(f.lib().join("greet.bash")).unwrap().contains("1.0.0"));
+    assert_eq!(compiled_output(&f.lib().join("greet.scrippo"), &["greet"]), "1.0.0\n");
     assert!(f.ok(&["list"]).contains("greet"));
     assert!(!fs::read_dir(&f.lib()).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with(".scrippo-install-")));
-    // Re-running update (all) reports the failure but still processes other groups.
+    // Re-running update (all) reports the failure.
     let output = f.run(&["update"]);
     assert!(!output.status.success());
     assert!(text(&output).contains("update(s) failed"));
@@ -288,7 +301,9 @@ fn metadata_problems_and_empty_sources_publish_nothing() {
     let dir = f.root.join("bad");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("a.scrippo"), "# no info\n").unwrap();
-    f.fails(&["install", dir.to_str().unwrap()], "no installable packages or scripts found");
+    f.fails(&["install", dir.to_str().unwrap()], "no installable files found");
+    fs::write(dir.join("a.scrippo"), "@info\n  --name a --package\n").unwrap();
+    f.fails(&["install", dir.to_str().unwrap()], "no installable files found");
     fs::write(dir.join("a.scrippo"), "@info\n  --name wrong --version 1.0.0 --package\n").unwrap();
     f.fails(&["install", dir.to_str().unwrap()], "@info name must match the filename");
     fs::write(dir.join("a.scrippo"), "@info\n  --name a --version 1.0.0 --package\n").unwrap();
@@ -309,8 +324,8 @@ fn partial_uninstall_keeps_the_rest_of_a_multi_entry_source() {
     }
     f.ok(&["install", dir.to_str().unwrap()]);
     f.ok(&["uninstall", "one"]);
-    assert!(!f.lib().join("one.bash").exists());
-    assert!(f.lib().join("two.bash").is_file());
+    assert!(!f.lib().join("one.scrippo").exists());
+    assert!(f.lib().join("two.scrippo").is_file());
     let list = f.ok(&["list"]);
     assert!(list.contains("two") && !list.contains("one"), "{list}");
     f.ok(&["uninstall", "two"]);
@@ -351,22 +366,22 @@ fn help_and_version() {
     assert!(f.ok(&["install", "--help"]).contains("--global"));
 }
 
-// ---- Package compilation sandbox and repository safety ----
+// ---- Imports of installed files, and repository safety ----
 
-fn package_repo(f: &Fixture, body: &str) -> Repo {
+fn custom_repo(f: &Fixture, body: &str) -> Repo {
     let repo = Repo::new(f);
-    fs::write(repo.0.join("greet.scrippo"), format!("@info\n  --name greet --version 1.0.0 --package\n{body}")).unwrap();
+    fs::write(repo.0.join("greet.scrippo"), format!("@info\n  --name greet --version 1.0.0\n{body}")).unwrap();
     git(&repo.0, &["commit", "-qam", "custom"]);
     git(&repo.0, &["tag", "-f", "-a", "-m", "1", "v1.0.0"]);
     repo
 }
 
 #[test]
-fn package_compilation_never_runs_raw_bash_or_command_substitutions() {
+fn installing_never_runs_the_files() {
     let f = Fixture::new();
     f.init();
     let sentinel = f.root.join("executed");
-    let repo = package_repo(&f, &format!("@import \"./raw.bash\"\nx=$(touch '{0}')\ngreet() -> hello\n", sentinel.display()));
+    let repo = custom_repo(&f, &format!("@import \"./raw.bash\"\nx=$(touch '{0}')\ngreet() -> hello\n", sentinel.display()));
     fs::write(repo.0.join("raw.bash"), format!("touch '{}'\n", sentinel.display())).unwrap();
     git(&repo.0, &["add", "."]);
     git(&repo.0, &["commit", "-qm", "raw"]);
@@ -376,60 +391,22 @@ fn package_compilation_never_runs_raw_bash_or_command_substitutions() {
 }
 
 #[test]
-fn repository_dependencies_and_the_standard_library_compile_inside_the_sandbox() {
+fn an_installed_file_imports_what_came_with_its_source() {
     let f = Fixture::new();
     f.init();
-    let repo = package_repo(&f, "@import nested\n@import scrippo/types\ngreet()\n  nested\n");
-    fs::write(repo.0.join("nested.scrippo"), "@info\n  --name nested --version 1.0.0 --package\nnested() -> dependency\n").unwrap();
+    let repo = custom_repo(&f, "@import nested\n@import scrippo/types\n.greet()\n  nested\n");
+    // A support file: not installed itself, so only the snapshot can provide it.
+    fs::create_dir_all(repo.0.join("packages")).unwrap();
+    fs::write(repo.0.join("packages/nested.scrippo"), "nested() -> dependency\n").unwrap();
     git(&repo.0, &["add", "."]);
     git(&repo.0, &["commit", "-qm", "nested"]);
     git(&repo.0, &["tag", "-f", "-a", "-m", "1", "v1.0.0"]);
     f.ok(&["install", repo.path()]);
-    let output = Command::new("bash")
-        .args(["-c", "source \"$1\"; greet", "_"])
-        .arg(f.lib().join("greet.bash"))
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{}", text(&output));
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "dependency\n");
-}
-
-#[test]
-fn imports_outside_the_repository_and_host_packages_are_blocked() {
-    for glob in [false, true] {
-        let f = Fixture::new();
-        f.init();
-        let outside = f.root.join("outside.scrippo");
-        fs::write(&outside, "secret() -> private\n").unwrap();
-        let pattern = if glob { format!("{}/*.scrippo", f.root.display()) } else { outside.display().to_string() };
-        let repo = package_repo(&f, &format!("@import \"{pattern}\"\n"));
-        f.fails(&["install", repo.path()], "outside the package sandbox");
-    }
-    let f = Fixture::new();
-    f.init();
-    fs::create_dir_all(f.home.join("lib")).unwrap();
-    fs::write(f.home.join("lib/private.scrippo"), "secret() -> private\n").unwrap();
-    let repo = package_repo(&f, "@import private\n");
-    f.fails(&["install", repo.path()], "package not found");
-}
-
-#[test]
-fn home_imports_cannot_escape_the_sandbox() {
-    for pattern in ["~/private.scrippo", "~/*.scrippo"] {
-        let f = Fixture::new();
-        f.init();
-        fs::write(f.home.join("private.scrippo"), "secret() -> private\n").unwrap();
-        let repo = package_repo(&f, &format!("@import {pattern}\n"));
-        let output = Command::new(env!("CARGO_BIN_EXE_scrippolib-core"))
-            .current_dir(&f.project)
-            .env("SCRIPPO_HOME", &f.home)
-            .env("HOME", &f.home)
-            .args(["install", repo.path()])
-            .output()
-            .unwrap();
-        assert!(!output.status.success() && text(&output).contains("outside the package sandbox"), "{}", text(&output));
-        assert!(!f.lib().join("greet.bash").exists());
-    }
+    assert!(!f.lib().join("nested.scrippo").exists());
+    // By name, as another file would import it.
+    let app = f.project.join("app.scrippo");
+    fs::write(&app, "@import greet\n").unwrap();
+    assert_eq!(compiled_output(&app, &["greet"]), "dependency\n");
 }
 
 #[cfg(unix)]
@@ -477,7 +454,7 @@ fn simultaneous_installs_do_not_merge_or_overwrite_each_other() {
     let (first, second) = (start(), start());
     let outputs = [first.wait_with_output().unwrap(), second.wait_with_output().unwrap()];
     assert_eq!(outputs.iter().filter(|o| o.status.success()).count(), 1);
-    assert!(f.lib().join("greet.bash").is_file());
+    assert!(f.lib().join("greet.scrippo").is_file());
     assert!(!f.lib().join(".scrippo-install.lock").exists());
     assert!(!fs::read_dir(f.lib()).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with(".scrippo-install-")));
 }
@@ -494,9 +471,9 @@ fn existing_files_and_installations_are_never_overwritten_or_removed() {
     assert_eq!(fs::read_to_string(&source).unwrap(), "original");
     fs::remove_file(source).unwrap();
     f.ok(&["install", repo.path()]);
-    let before = fs::read(f.lib().join("greet.bash")).unwrap();
+    let before = fs::read(f.lib().join("greet.scrippo")).unwrap();
     f.fails(&["install", repo.path()], "destination already exists");
-    assert_eq!(fs::read(f.lib().join("greet.bash")).unwrap(), before);
+    assert_eq!(fs::read(f.lib().join("greet.scrippo")).unwrap(), before);
     assert!(f.ok(&["list"]).contains("greet"));
 }
 
@@ -540,14 +517,14 @@ fn the_scrippo_wrapper_validates_arguments_then_delegates_to_core() {
     assert!(!out.status.success() && text(&out).contains("unknown command"), "{}", text(&out));
     assert!(run(&["init"]).status.success());
     assert!(f.project.join(".scrippo").is_dir());
-    let out = run(&["new", "package", "wrapped"]);
+    let out = run(&["new", "wrapped"]);
     assert!(out.status.success(), "{}", text(&out));
     assert!(f.lib().join("wrapped.scrippo").is_file());
-    let out = run(&["new", "script", "-g", "wrapped_script"]);
+    let out = run(&["new", "-g", "wrapped_global"]);
     assert!(out.status.success(), "{}", text(&out));
-    assert!(f.home.join("scripts/wrapped_script.scrippo").is_file());
+    assert!(f.home.join("lib/wrapped_global.scrippo").is_file());
     let out = run(&["new"]);
-    assert!(!out.status.success() && text(&out).contains("package"), "{}", text(&out));
+    assert!(!out.status.success() && text(&out).contains("<name> is required"), "{}", text(&out));
     assert!(run(&["configure", "registry=/tmp/reg"]).status.success());
     assert!(text(&run(&["configure"])).contains("registry=/tmp/reg"));
     assert!(run(&["configure", "editor=true --wait"]).status.success());
@@ -555,32 +532,37 @@ fn the_scrippo_wrapper_validates_arguments_then_delegates_to_core() {
     let out = run(&["edit", "wrapped"]);
     assert!(out.status.success(), "{}", text(&out));
     // No input, so the confirmation is declined.
-    let out = run(&["delete", "-g", "wrapped_script"]);
+    let out = run(&["delete", "-g", "wrapped_global"]);
     assert!(out.status.success() && text(&out).contains("kept"), "{}", text(&out));
-    assert!(f.home.join("scripts/wrapped_script.scrippo").is_file());
+    assert!(f.home.join("lib/wrapped_global.scrippo").is_file());
 }
 
 #[test]
-fn new_creates_packages_and_scripts_locally_and_globally() {
+fn new_creates_one_kind_of_file_locally_and_globally() {
     let f = Fixture::new();
-    f.fails(&["new", "package", "mylib"], "run `scrippolib init`");
+    f.fails(&["new", "mylib"], "run `scrippolib init`");
     f.init();
-    f.ok(&["new", "package", "mylib"]);
-    assert!(f.lib().join("mylib.scrippo").is_file());
-    f.ok(&["new", "script", "hello"]);
-    let script = fs::read_to_string(f.project.join("hello.scrippo")).unwrap();
-    assert!(script.starts_with("#! /usr/bin/env scrippo\n@info\n  --name hello\n  --version 0.1.0\n"), "{script}");
-    assert!(script.contains("  --script\n") && script.ends_with(".()\n  -> \"root command\"\n"), "{script}");
-    let package = fs::read_to_string(f.lib().join("mylib.scrippo")).unwrap();
-    assert!(package.starts_with("@info\n  --name mylib\n  --version 0.1.0\n"), "{package}");
-    assert!(package.contains("  --package\n"), "{package}");
-    f.ok(&["new", "script", "-g", "greet"]);
-    assert!(f.home.join("scripts/greet.scrippo").is_file());
-    f.ok(&["new", "package", "--global", "shared"]);
-    assert!(f.home.join("lib/shared.scrippo").is_file());
-    f.fails(&["new", "package", "mylib"], "already exists");
-    f.fails(&["new", "script", "1bad"], "invalid name");
-    f.fails(&["new", "thing", "x"], "thing");
+    f.ok(&["new", "mylib"]);
+    let file = fs::read_to_string(f.lib().join("mylib.scrippo")).unwrap();
+    assert!(file.starts_with("#! /usr/bin/env scrippo\n@info\n  --name mylib\n  --version 0.1.0\n"), "{file}");
+    assert!(!file.contains("--script") && !file.contains("--package"), "{file}");
+    assert!(file.ends_with(".()\n  -> \"root command\"\n"), "{file}");
+    // It can be run, and imported by name.
+    assert_eq!(compiled_output(&f.lib().join("mylib.scrippo"), &[]), "root command\n");
+    let app = f.project.join("app.scrippo");
+    fs::write(&app, "@import mylib\n.()\n  -> \"app\"\n").unwrap();
+    assert_eq!(compiled_output(&app, &[]), "app\n");
+
+    f.ok(&["new", "-g", "greet"]);
+    assert!(f.home.join("lib/greet.scrippo").is_file());
+    f.fails(&["new", "mylib"], "already exists");
+    f.fails(&["new", "1bad"], "invalid name");
+    f.fails(&["new", "script", "x"], "unexpected argument");
+    // A global file in the older directory is not silently replaced.
+    fs::create_dir_all(f.home.join("scripts")).unwrap();
+    fs::write(f.home.join("scripts/old.scrippo"), "-> old\n").unwrap();
+    f.fails(&["new", "-g", "old"], "already exists");
+    assert!(!f.home.join("lib/old.scrippo").exists());
 }
 
 #[cfg(unix)]
@@ -610,19 +592,19 @@ fn new_opens_the_configured_editor_and_keeps_files_when_it_fails() {
             .output()
             .unwrap()
     };
-    let out = run(&["new", "script", "edited"], "0");
+    let out = run(&["new", "edited"], "0");
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(
         fs::read_to_string(&log).unwrap(),
-        format!("--wait\n{}\n", f.project.join("edited.scrippo").display())
+        format!("--wait\n{}\n", f.lib().join("edited.scrippo").display())
     );
     fs::remove_file(&log).unwrap();
-    assert!(!run(&["new", "script", "edited"], "0").status.success());
+    assert!(!run(&["new", "edited"], "0").status.success());
     assert!(!log.exists(), "an existing file must not launch the editor");
-    let failed = run(&["new", "script", "failing"], "7");
+    let failed = run(&["new", "failing"], "7");
     assert!(!failed.status.success());
     assert!(text(&failed).contains("editor exited"), "{}", text(&failed));
-    assert!(f.project.join("failing.scrippo").is_file());
+    assert!(f.lib().join("failing.scrippo").is_file());
 }
 
 #[test]
@@ -631,14 +613,15 @@ fn new_files_are_installable_as_they_are() {
     f.init();
     let source = f.root.join("mine");
     fs::create_dir_all(&source).unwrap();
-    f.ok(&["new", "package", "mylib"]);
-    f.ok(&["new", "script", "hello"]);
-    fs::rename(f.lib().join("mylib.scrippo"), source.join("mylib.scrippo")).unwrap();
-    fs::rename(f.project.join("hello.scrippo"), source.join("hello.scrippo")).unwrap();
+    f.ok(&["new", "mylib"]);
+    f.ok(&["new", "hello"]);
+    for name in ["mylib.scrippo", "hello.scrippo"] {
+        fs::rename(f.lib().join(name), source.join(name)).unwrap();
+    }
     let out = f.ok(&["install", "-g", &source.display().to_string()]);
     assert!(out.contains("mylib@0.1.0") && out.contains("hello@0.1.0"), "{out}");
-    assert!(f.home.join("lib/mylib.bash").is_file());
-    assert!(f.home.join("scripts/hello.scrippo").exists());
+    assert!(f.home.join("lib/mylib.scrippo").exists());
+    assert!(f.home.join("lib/hello.scrippo").exists());
 }
 
 /// Run with `input` on stdin.
@@ -666,7 +649,7 @@ fn delete_asks_first_in_both_scopes() {
     let f = Fixture::new();
     f.init();
     for global in [&[][..], &["-g"][..]] {
-        f.ok(&[&["new", "package", "thing"], global].concat());
+        f.ok(&[&["new", "thing"], global].concat());
         let file = if global.is_empty() { f.lib() } else { f.home.join("lib") }.join("thing.scrippo");
         let delete = [&["delete", "thing"], global].concat();
         for refusal in ["", "\n", "n\n", "nope\n"] {
@@ -679,8 +662,8 @@ fn delete_asks_first_in_both_scopes() {
         assert!(out.status.success() && text(&out).contains("deleted"), "{}", text(&out));
         assert!(!file.exists());
     }
-    f.fails(&["delete", "thing"], "no package or script named 'thing' here");
-    f.fails(&["delete", "-g", "thing"], "no package or script named 'thing' globally");
+    f.fails(&["delete", "thing"], "no file named 'thing.scrippo' here");
+    f.fails(&["delete", "-g", "thing"], "no file named 'thing.scrippo' globally");
     f.fails(&["delete", "../thing"], "invalid name");
 }
 
@@ -688,23 +671,45 @@ fn delete_asks_first_in_both_scopes() {
 fn delete_asks_about_each_file_sharing_a_name_and_stays_in_scope() {
     let f = Fixture::new();
     f.init();
-    f.ok(&["new", "package", "twin"]);
-    f.ok(&["new", "script", "twin"]);
-    f.ok(&["new", "script", "-g", "twin"]);
+    f.ok(&["new", "twin"]);
+    fs::write(f.project.join("twin.scrippo"), "-> twin\n").unwrap();
+    f.ok(&["new", "-g", "twin"]);
     let out = answer(&f, &["delete", "twin.scrippo"], "n\nyes\n");
     assert!(out.status.success(), "{}", text(&out));
     assert!(f.lib().join("twin.scrippo").is_file());
     assert!(!f.project.join("twin.scrippo").exists());
-    assert!(f.home.join("scripts/twin.scrippo").is_file());
+    assert!(f.home.join("lib/twin.scrippo").is_file());
+    // The older global directory is part of the global scope.
+    fs::create_dir_all(f.home.join("scripts")).unwrap();
+    fs::write(f.home.join("scripts/twin.scrippo"), "-> older\n").unwrap();
+    let out = answer(&f, &["delete", "-g", "twin"], "y\ny\n");
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(!f.home.join("lib/twin.scrippo").exists());
+    assert!(!f.home.join("scripts/twin.scrippo").exists());
 }
 
 #[test]
-fn edit_and_delete_leave_installed_entries_alone() {
+fn a_file_is_listed_once_when_run_from_inside_the_lib() {
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["new", "solo"]);
+    let output = Command::new(env!("CARGO_BIN_EXE_scrippolib-core"))
+        .current_dir(f.lib())
+        .env("SCRIPPO_HOME", &f.home)
+        .args(["delete", "solo"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(text(&output).matches("[y/N]").count(), 1, "{}", text(&output));
+}
+
+#[test]
+fn edit_and_delete_leave_installed_files_alone() {
     let f = Fixture::new();
     f.init();
     let registry = f.registry();
-    registry.entry("package", "util", "1.0.0", "util() -> \"u\"\n");
-    registry.entry("script", "deploy", "1.0.0", ".main()\n  -> \"d\"\n");
+    registry.entry("util", "1.0.0", "util() -> \"u\"\n");
+    registry.entry("deploy", "1.0.0", ".main()\n  -> \"d\"\n");
     f.ok(&["install", "util"]);
     f.ok(&["install", "deploy"]);
     f.ok(&["install", "-g", "deploy"]);
@@ -715,9 +720,9 @@ fn edit_and_delete_leave_installed_entries_alone() {
             assert!(text(&out).contains("was installed by scrippolib"), "{args:?}: {}", text(&out));
         }
     }
-    assert!(f.lib().join("util.bash").is_file());
-    assert!(f.project.join("deploy.scrippo").exists());
-    assert!(f.home.join("scripts/deploy.scrippo").exists());
+    assert!(f.lib().join("util.scrippo").exists());
+    assert!(f.lib().join("deploy.scrippo").exists());
+    assert!(f.home.join("lib/deploy.scrippo").exists());
 }
 
 #[cfg(unix)]
@@ -726,7 +731,7 @@ fn edit_opens_the_scrippolib_editor_over_scrippos_and_asks_between_matches() {
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
     f.init();
-    f.ok(&["new", "package", "twin"]);
+    fs::write(f.project.join("twin.scrippo"), "-> twin\n").unwrap();
     let editor = f.root.join("editor");
     let log = f.root.join("edited");
     fs::write(&editor, format!("#!/bin/bash\nprintf '%s\\n' \"$@\" > '{}'\n", log.display())).unwrap();
@@ -734,34 +739,35 @@ fn edit_opens_the_scrippolib_editor_over_scrippos_and_asks_between_matches() {
     fs::write(f.root.join("scrippo.config"), "editor=false\n").unwrap();
     f.ok(&["configure", &format!("editor='{}' --wait", editor.display())]);
 
+    let by_hand = f.project.join("twin.scrippo");
     let out = answer(&f, &["edit", "twin"], "");
     assert!(out.status.success(), "{}", text(&out));
-    let package = f.lib().join("twin.scrippo");
-    assert_eq!(fs::read_to_string(&log).unwrap(), format!("--wait\n{}\n", package.display()));
+    assert_eq!(fs::read_to_string(&log).unwrap(), format!("--wait\n{}\n", by_hand.display()));
 
     // `new` uses it too.
-    let out = answer(&f, &["new", "script", "twin"], "");
+    let out = answer(&f, &["new", "twin"], "");
     assert!(out.status.success(), "{}", text(&out));
-    let script = f.project.join("twin.scrippo");
-    assert_eq!(fs::read_to_string(&log).unwrap(), format!("--wait\n{}\n", script.display()));
+    let created = f.lib().join("twin.scrippo");
+    assert_eq!(fs::read_to_string(&log).unwrap(), format!("--wait\n{}\n", created.display()));
 
+    // The project lib is offered first, then the current directory.
     let out = answer(&f, &["edit", "twin"], "2\n");
     assert!(out.status.success() && text(&out).contains("edit which? [1-2]"), "{}", text(&out));
-    assert_eq!(fs::read_to_string(&log).unwrap(), format!("--wait\n{}\n", script.display()));
+    assert_eq!(fs::read_to_string(&log).unwrap(), format!("--wait\n{}\n", by_hand.display()));
     fs::remove_file(&log).unwrap();
     for input in ["", "0\n", "3\n", "x\n"] {
         let out = answer(&f, &["edit", "twin"], input);
         assert!(!out.status.success() && text(&out).contains("nothing selected"), "{}", text(&out));
         assert!(!log.exists());
     }
-    f.fails(&["edit", "absent"], "no package or script named 'absent' here");
+    f.fails(&["edit", "absent"], "no file named 'absent.scrippo' here");
 }
 
 #[test]
 fn a_detected_editor_is_not_opened_without_a_terminal() {
     let f = Fixture::new();
     f.init();
-    let out = answer(&f, &["new", "script", "quiet"], "");
+    let out = answer(&f, &["new", "quiet"], "");
     assert!(out.status.success(), "{}", text(&out));
     let out = answer(&f, &["edit", "quiet"], "");
     assert!(!out.status.success(), "{}", text(&out));
@@ -773,14 +779,84 @@ fn list_prints_a_table() {
     let f = Fixture::new();
     f.init();
     let registry = f.registry();
-    registry.entry("package", "util", "1.0.0", "util() -> \"u\"\n");
+    registry.entry("util", "1.0.0", "util() -> \"u\"\n");
     f.ok(&["install", "util"]);
     assert_eq!(
         f.ok(&["list"]),
-        "┌──────┬─────────┬─────────┬──────────┐\n\
-         │ NAME │ VERSION │ KIND    │ SOURCE   │\n\
-         ├──────┼─────────┼─────────┼──────────┤\n\
-         │ util │ 1.0.0   │ package │ registry │\n\
-         └──────┴─────────┴─────────┴──────────┘\n"
+        "┌──────┬─────────┬──────────┐\n\
+         │ NAME │ VERSION │ SOURCE   │\n\
+         ├──────┼─────────┼──────────┤\n\
+         │ util │ 1.0.0   │ registry │\n\
+         └──────┴─────────┴──────────┘\n"
     );
+}
+
+/// What earlier versions left behind after installing a package `util` and a script
+/// `deploy` from one directory, both under the id `kit`.
+#[cfg(unix)]
+fn old_install(f: &Fixture) -> PathBuf {
+    let source = f.root.join("kit");
+    fs::create_dir_all(&source).unwrap();
+    for name in ["util", "deploy"] {
+        fs::write(source.join(format!("{name}.scrippo")), format!("@info\n  --name {name} --version 1.0.0\n{name}_old() -> old\n")).unwrap();
+    }
+    let store = f.project.join(".scrippo/.scrippolib");
+    for (folder, kind, name, destination) in [("packages", "package", "util", "lib"), ("scripts", "script", "deploy", "..")] {
+        let content = store.join(folder).join("kit/content");
+        fs::create_dir_all(content.join("source")).unwrap();
+        fs::copy(source.join(format!("{name}.scrippo")), content.join(format!("source/{name}.scrippo"))).unwrap();
+        fs::write(content.join("install.json"), format!(
+            r#"{{"repository":"{}","tag":"1.0.0","commit":"local","kind":"{folder}","destination":"{destination}","entries":[{{"name":"{name}","version":"1.0.0","description":"","kind":"{kind}","autoload":true,"source":"{name}.scrippo"}}]}}"#,
+            source.display()
+        )).unwrap();
+    }
+    fs::create_dir_all(f.lib()).unwrap();
+    let compiled = store.join("packages/kit/content/compiled");
+    fs::create_dir_all(&compiled).unwrap();
+    fs::write(compiled.join("util.bash"), "util_old() { echo old; }\n").unwrap();
+    fs::hard_link(compiled.join("util.bash"), f.lib().join("util.bash")).unwrap();
+    std::os::unix::fs::symlink(".scrippo/.scrippolib/scripts/kit/content/source/deploy.scrippo", f.project.join("deploy.scrippo")).unwrap();
+    source
+}
+
+#[cfg(unix)]
+#[test]
+fn installs_from_earlier_versions_can_be_listed_and_uninstalled() {
+    let f = Fixture::new();
+    f.init();
+    old_install(&f);
+    let list = f.ok(&["list"]);
+    assert!(list.contains("util") && list.contains("deploy"), "{list}");
+    assert!(f.ok(&["info", "util"]).contains("version:     1.0.0"));
+    f.fails(&["edit", "util"], "was installed by scrippolib");
+    f.fails(&["delete", "deploy"], "was installed by scrippolib");
+    f.ok(&["uninstall", "util"]);
+    f.ok(&["uninstall", "deploy"]);
+    assert!(!f.lib().join("util.bash").exists());
+    assert!(!f.project.join("deploy.scrippo").exists());
+    assert_eq!(f.ok(&["list"]), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn updating_an_install_from_an_earlier_version_moves_it_to_the_new_layout() {
+    let f = Fixture::new();
+    f.init();
+    let source = old_install(&f);
+    assert_eq!(f.ok(&["update"]).matches("is up to date").count(), 2);
+    for name in ["util", "deploy"] {
+        fs::write(source.join(format!("{name}.scrippo")), format!("@info\n  --name {name} --version 2.0.0\n.{name}()\n  -> new\n")).unwrap();
+    }
+    f.ok(&["update"]);
+    // The compiled file becomes a source link; each stays where it was.
+    assert!(!f.lib().join("util.bash").exists());
+    assert!(f.lib().join("util.scrippo").is_symlink());
+    assert_eq!(compiled_output(&f.project.join("deploy.scrippo"), &["deploy"]), "new\n");
+    let store = f.project.join(".scrippo/.scrippolib");
+    assert!(store.join("installs/kit").is_dir() && store.join("installs/kit-2").is_dir());
+    assert!(!store.join("packages/kit").exists() && !store.join("scripts/kit").exists());
+    assert_eq!(f.ok(&["list"]).matches("2.0.0").count(), 2);
+    f.ok(&["uninstall", "util"]);
+    f.ok(&["uninstall", "deploy"]);
+    assert_eq!(f.ok(&["list"]), "");
 }

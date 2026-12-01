@@ -1,15 +1,16 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use scriptopotamus::paths;
-use scrippolib::authored::{self, Authored};
+use scrippolib::authored;
 use scrippolib::config::{self, Config};
 use scrippolib::install::{self, Outcome, Request};
 use scrippolib::source::{self, Target};
-use scrippolib::{editor, kind_name, registry, store, table};
+use scrippolib::{editor, registry, store, table};
 use std::io::Write;
+use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
-#[command(name = "scrippolib", version, about = "Package manager for scrippo packages and scripts")]
+#[command(name = "scrippolib", version, about = "Package manager for scrippo files")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -19,26 +20,28 @@ struct Cli {
 enum Command {
     /// Initialize a new scrippolib project (creates .scrippo here)
     Init,
-    /// Create a new package or script and open it in your editor
+    /// Create a file in .scrippo/lib and open it in your editor
     New {
-        #[command(subcommand)]
-        kind: NewCommand,
+        name: String,
+        /// Create in ~/.scrippo/lib (or SCRIPPO_HOME) instead of the current project
+        #[arg(short, long)]
+        global: bool,
     },
-    /// Open a package or script you wrote in your editor
+    /// Open a file you wrote in your editor
     Edit {
         name: String,
         /// Look in ~/.scrippo (or SCRIPPO_HOME) instead of the current project
         #[arg(short, long)]
         global: bool,
     },
-    /// Delete a package or script you wrote, after asking for confirmation
+    /// Delete a file you wrote, after asking for confirmation
     Delete {
         name: String,
         /// Look in ~/.scrippo (or SCRIPPO_HOME) instead of the current project
         #[arg(short, long)]
         global: bool,
     },
-    /// Install a package or script from the registry, a Git repository, or a directory
+    /// Install from the registry, a Git repository, or a directory
     Install {
         /// A registry name, a Git URL/repository, or a directory (use ./name for a directory
         /// whose name is also a valid registry name)
@@ -50,24 +53,24 @@ enum Command {
         #[arg(long, value_name = "VERSION")]
         tag: Option<String>,
     },
-    /// Update a package or script, or everything installed when no name is given
+    /// Update one install, or everything installed when no name is given
     Update {
         name: Option<String>,
         #[arg(short, long)]
         global: bool,
     },
-    /// Remove an installed package or script
+    /// Remove an installed file
     Uninstall {
         name: String,
         #[arg(short, long)]
         global: bool,
     },
-    /// List installed packages and scripts
+    /// List installed files
     List {
         #[arg(short, long)]
         global: bool,
     },
-    /// Show information about a package or script
+    /// Show information about an installed or registry file
     Info {
         name: String,
         #[arg(short, long)]
@@ -77,24 +80,6 @@ enum Command {
     Configure {
         #[arg(value_name = "KEY=VALUE")]
         options: Vec<String>,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-enum NewCommand {
-    /// Create a package: .scrippo/lib/<name>.scrippo (needs `scrippolib init`)
-    Package {
-        name: String,
-        /// Create in ~/.scrippo/lib (or SCRIPPO_HOME) instead of the current project
-        #[arg(short, long)]
-        global: bool,
-    },
-    /// Create a script: <name>.scrippo in the current directory
-    Script {
-        name: String,
-        /// Create in ~/.scrippo/scripts (or SCRIPPO_HOME) instead of the current directory
-        #[arg(short, long)]
-        global: bool,
     },
 }
 
@@ -112,12 +97,8 @@ fn run(cli: Cli) -> Result<()> {
             println!("initialized {}", path.display());
             Ok(())
         }
-        Command::New { kind } => {
-            let (kind, name, global) = match kind {
-                NewCommand::Package { name, global } => (paths::NewKind::Package, name, global),
-                NewCommand::Script { name, global } => (paths::NewKind::Script, name, global),
-            };
-            let path = scrippolib::create::create(kind, global, &name)?;
+        Command::New { name, global } => {
+            let path = scrippolib::create::create(global, &name)?;
             println!("created {}", path.display());
             editor::open(&path)
                 .with_context(|| format!("created {}, but could not edit it", path.display()))?;
@@ -153,9 +134,7 @@ fn run_install(name: &str, global: bool, tag: Option<String>) -> Result<()> {
             bail!("{err:#}\nhint: to install the directory ./{name}, pass a path such as ./{name}");
         }
     }
-    for installed in result? {
-        print_installed(&installed, "installed");
-    }
+    print_installed(&result?, "installed");
     Ok(())
 }
 
@@ -172,10 +151,8 @@ fn print_installed(installed: &install::Installed, verb: &str) {
         .map(|old| format!(" (was {old})"))
         .unwrap_or_default();
     println!(
-        "{verb} {} {names}{from} [{} {}]",
-        kind_name(installed.kind),
-        installed.tag,
-        installed.commit
+        "{verb} {names}{from} [{} {}]",
+        installed.tag, installed.commit
     );
     for file in &installed.files {
         println!("  {}", file.display());
@@ -210,13 +187,10 @@ fn run_update(name: Option<&str>, global: bool) -> Result<()> {
 fn run_list(global: bool) -> Result<()> {
     let rows: Vec<_> = store::list(global)?
         .into_iter()
-        .map(|item| {
-            let kind = kind_name(item.kind).to_string();
-            [item.name, item.version, kind, item.origin]
-        })
+        .map(|item| [item.name, item.version, item.origin])
         .collect();
     if !rows.is_empty() {
-        print!("{}", table::render(["NAME", "VERSION", "KIND", "SOURCE"], &rows));
+        print!("{}", table::render(["NAME", "VERSION", "SOURCE"], &rows));
     }
     Ok(())
 }
@@ -230,7 +204,6 @@ fn run_info(name: &str, global: bool) -> Result<()> {
             };
             println!("name:        {}", entry.name);
             println!("version:     {}", entry.version);
-            println!("kind:        {}", entry.kind);
             println!("description: {}", entry.description);
             field("author", entry.author.as_deref());
             field("license", entry.license.as_deref());
@@ -254,7 +227,6 @@ fn run_info(name: &str, global: bool) -> Result<()> {
         let metadata = &entry.info.metadata;
         println!("name:        {}", entry.info.name);
         println!("version:     {}", source::version_string(&entry.info.version));
-        println!("kind:        {}", kind_name(entry.kind));
         println!("description: {}", entry.info.description);
         field("author", metadata.author.as_deref());
         field("license", metadata.license.as_deref());
@@ -272,19 +244,19 @@ fn run_edit(name: &str, global: bool) -> Result<()> {
     } else {
         choose(files)?
     };
-    if !editor::open(&file.path)? {
+    if !editor::open(&file)? {
         bail!(
             "no editor to open {} (set one with `scrippolib configure editor=<command>`)",
-            file.path.display()
+            file.display()
         );
     }
     Ok(())
 }
 
 /// Ask which of several files sharing a name is meant.
-fn choose(mut files: Vec<Authored>) -> Result<Authored> {
+fn choose(mut files: Vec<PathBuf>) -> Result<PathBuf> {
     for (index, file) in files.iter().enumerate() {
-        println!("{}) {}", index + 1, authored::describe(file));
+        println!("{}) {}", index + 1, file.display());
     }
     let answer = ask(&format!("edit which? [1-{}] ", files.len()))?;
     match answer.parse::<usize>() {
@@ -295,13 +267,13 @@ fn choose(mut files: Vec<Authored>) -> Result<Authored> {
 
 fn run_delete(name: &str, global: bool) -> Result<()> {
     for file in authored::find(global, name)? {
-        let answer = ask(&format!("delete {}? [y/N] ", authored::describe(&file)))?;
+        let answer = ask(&format!("delete {}? [y/N] ", file.display()))?;
         if matches!(answer.to_ascii_lowercase().as_str(), "y" | "yes") {
-            std::fs::remove_file(&file.path)
-                .with_context(|| format!("failed to delete {}", file.path.display()))?;
-            println!("deleted {}", file.path.display());
+            std::fs::remove_file(&file)
+                .with_context(|| format!("failed to delete {}", file.display()))?;
+            println!("deleted {}", file.display());
         } else {
-            println!("kept {}", file.path.display());
+            println!("kept {}", file.display());
         }
     }
     Ok(())
