@@ -2,8 +2,8 @@
 //! repository, or a plain directory.
 use anyhow::{Context, Result, bail};
 use scriptopotamus::ast::Stmt;
-use scriptopotamus::macros::info::{FileInfo, PackageInfo, Version};
-use scriptopotamus::paths::{self, NewKind};
+use scriptopotamus::macros::info::{EntryInfo, FileInfo, Version};
+use scriptopotamus::paths;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output};
@@ -11,7 +11,7 @@ use std::process::{Command, Output};
 /// What an `install`/`update` argument refers to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
-    /// A bare package or script name, looked up in the configured registry.
+    /// A bare name, looked up in the configured registry.
     Registry(String),
     /// A Git URL, Git repository, or plain directory.
     Source(String),
@@ -20,7 +20,7 @@ pub enum Target {
 /// A bare name (`shell`) is a registry lookup. Anything with a path separator, a scheme,
 /// or a leading dot is a source, so `./shell` names a local directory called `shell`.
 pub fn classify(arg: &str) -> Target {
-    if paths::is_package_name(arg) {
+    if paths::is_bare_name(arg) {
         Target::Registry(arg.to_string())
     } else {
         Target::Source(arg.to_string())
@@ -49,8 +49,7 @@ pub struct Staged {
 #[derive(Debug)]
 pub struct Entry {
     pub relative: PathBuf,
-    pub kind: NewKind,
-    pub info: PackageInfo,
+    pub info: EntryInfo,
 }
 
 pub fn version_tag(tag: &str) -> Option<Version> {
@@ -196,8 +195,8 @@ fn candidate_files<'a>(files: &'a [PathBuf], root: &Path) -> Vec<&'a PathBuf> {
     sorted
 }
 
-/// Find every installable `.scrippo` file under `root`. Files without `@info`, or without a
-/// `--package`/`--script` kind, are support files and are skipped. With `names`, only files
+/// Find every installable `.scrippo` file under `root`. Files whose `@info` does not declare
+/// both `--name` and `--version` are support files and are skipped. With `names`, only files
 /// with a matching stem are read, so unrelated broken files cannot block the install.
 pub fn select_entries(
     source: &Path,
@@ -248,18 +247,16 @@ fn read_entry(file: &Path, relative: &Path) -> Result<Option<Entry>> {
     let Some(&(args, line)) = declarations.first() else {
         return Ok(None);
     };
-    let kind = match FileInfo::parse(file, *line, args)?.kind {
-        Some(scriptopotamus::macros::info::FileKind::Package) => NewKind::Package,
-        Some(scriptopotamus::macros::info::FileKind::Script) => NewKind::Script,
-        None => return Ok(None),
-    };
-    let info = PackageInfo::parse(file, *line, args)?;
+    let metadata = FileInfo::parse(file, *line, args)?;
+    if metadata.name.is_none() || metadata.version.is_none() {
+        return Ok(None);
+    }
+    let info = EntryInfo::parse(file, *line, args)?;
     if file.file_stem().and_then(|s| s.to_str()) != Some(&info.name) {
         bail!("{}: @info name must match the filename", file.display());
     }
     Ok(Some(Entry {
         relative: relative.to_path_buf(),
-        kind,
         info,
     }))
 }

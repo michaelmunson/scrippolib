@@ -1,12 +1,12 @@
 # scrippolib
 
-The package manager for [scrippo](../scriptopotamus) packages and scripts. It replaces the
+The package manager for [scrippo](../scriptopotamus) files. It replaces the
 `scrippo -i` / `-ls` / `-rm` commands, and it now owns `scrippo -n` as `scrippolib new`.
 
 ```bash
 scrippolib init                         # create .scrippo in this directory
-scrippolib new package|script <name> [-g]  # create a starter file (with @info), open your editor
-scrippolib edit <name> [-g]             # open a package or script you wrote
+scrippolib new <name> [-g]              # create a starter file in lib, open your editor
+scrippolib edit <name> [-g]             # open a file you wrote
 scrippolib delete <name> [-g]           # delete one, after asking
 scrippolib install <name> [-g]          # registry name, Git URL/repository, or directory
 scrippolib update [<name>] [-g]         # one install, or everything in the scope
@@ -18,9 +18,15 @@ scrippolib --help
 scrippolib --version
 ```
 
-`-g` / `--global` targets `~/.scrippo` (or `SCRIPPO_HOME`); without it, packages go to the
-nearest initialized project's `.scrippo/lib` (run `scrippolib init` first) and scripts to the
-current directory.
+`-g` / `--global` targets `~/.scrippo` (or `SCRIPPO_HOME`); without it, `new` and `install`
+write to the nearest initialized project's `.scrippo/lib` (run `scrippolib init` first).
+
+## One kind of file
+
+There are no separate "packages" and "scripts". Any `.scrippo` file in a lib can be run
+(`scrippo <name>`) and imported (`@import <name>`), and is autoloaded as a shell command
+unless its `@info` says `--autoload disable`. The older `~/.scrippo/scripts` directory is
+still searched. `--package` and `--script` in `@info` are accepted and ignored.
 
 ## `<name>`
 
@@ -29,17 +35,23 @@ current directory.
   a directory whose name is also a valid registry name.
 * `install --tag <version>` pins a stable Git tag (`1.2.3` or `v1.2.3`).
 
-Sources behave as `scrippo -i` did: every `.scrippo` file whose `@info` declares `--package` or
-`--script` is installed, packages are compiled in a sandbox to `<name>.bash`, scripts keep their
-source tree and are linked as `<name>.scrippo`, `@hook pre-install` / `post-install` run, and a
-failed install or update leaves the previous state intact.
+Every `.scrippo` file whose `@info` declares `--name` and `--version` is installed: the source
+tree is kept, and `<name>.scrippo` in the lib links into it. `@hook pre-install` /
+`post-install` run, and a failed install or update leaves the previous state intact. Imports
+are resolved when a file is run or imported, not at install time. An installed file looks
+first at what came with it (its own directory, then the source's root, `packages/` and
+`.scrippo/lib/`).
 
-## Your own packages and scripts
+Packages and scripts installed by earlier versions keep working with `list`, `info`,
+`update` and `uninstall`. Updating one turns it into a linked source file where it already
+is, so a compiled `<name>.bash` becomes `<name>.scrippo`.
+
+## Your own files
 
 `edit` and `delete` work on the `<name>.scrippo` files you write, such as those `new` creates:
 without `-g`, in the project's `.scrippo/lib` and the current directory; with it, in the global
-`lib` and `scripts`. When a package and a script share the name, `edit` asks which one and
-`delete` asks about each. Installed entries are refused; use `update` and `uninstall` for those.
+`lib` and `scripts`. When two files share the name, `edit` asks which one and `delete` asks
+about each. Installed files are refused; use `update` and `uninstall` for those.
 
 ### Editor
 
@@ -57,7 +69,7 @@ interactive terminal; otherwise `new` just creates the file.
 
 The default registry is <https://github.com/michaelmunson/scrippolib-registry>; change it with
 `scrippolib configure registry=<url>` (a Git URL or a directory). It is a repository of
-`.scrippo` files with `@info` (the default one uses `packages/<name>/<name>.scrippo`). Registries
+`.scrippo` files with `@info`, in any layout. Registries
 are not tagged: an entry's version is its `@info --version` on the default branch, and `update`
 installs it when that version is higher than the installed one.
 
