@@ -1,6 +1,5 @@
 //! Browsing a registry: a Git repository (or directory) of `.scrippo` files whose `@info`
-//! declares them installable. Layout is free-form; the reference registry uses
-//! `packages/<name>/<name>.scrippo`.
+//! names and versions them. Layout is free-form.
 use crate::source::{self, Entry, Revision};
 use anyhow::Result;
 use std::path::Path;

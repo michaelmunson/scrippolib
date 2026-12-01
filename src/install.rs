@@ -1,10 +1,8 @@
-//! Install and update: stage a source, validate and compile it, then publish it atomically.
+//! Install and update: stage a source, validate it, then publish it atomically.
 use crate::source::{self, Entry, Revision, Target};
 use crate::store::{self, Group, Manifest, ManifestEntry};
-use crate::{kind_dir, kind_name};
 use anyhow::{Context, Result, bail};
 use scriptopotamus::ast::{Program, Stmt};
-use scriptopotamus::paths::NewKind;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,10 +16,9 @@ pub struct Request {
     pub registry: String,
 }
 
-/// What one install (or update) of a package or script group did.
+/// What one install (or update) of a group did.
 #[derive(Debug)]
 pub struct Installed {
-    pub kind: NewKind,
     pub tag: String,
     pub commit: String,
     /// `(name, version)` of each entry.
@@ -46,7 +43,7 @@ struct Origin {
     id: Option<String>,
 }
 
-pub fn install(request: &Request) -> Result<Vec<Installed>> {
+pub fn install(request: &Request) -> Result<Installed> {
     if let Some(tag) = &request.tag {
         source::version_tag(tag).context("--tag must be a stable version such as 1.2.3 or v1.2.3")?;
     }
@@ -74,14 +71,10 @@ pub fn install(request: &Request) -> Result<Vec<Installed>> {
             id: None,
         },
     };
-    let outcomes = execute(&origin, request.global, &[])?;
-    Ok(outcomes
-        .into_iter()
-        .filter_map(|outcome| match outcome {
-            Outcome::Installed(installed) => Some(installed),
-            Outcome::UpToDate { .. } => None,
-        })
-        .collect())
+    match execute(&origin, request.global, None)? {
+        Outcome::Installed(installed) => Ok(installed),
+        Outcome::UpToDate { .. } => unreachable!("a new install replaces nothing"),
+    }
 }
 
 pub struct GroupUpdate {
@@ -136,24 +129,13 @@ pub fn update(name: Option<&str>, global: bool) -> Result<Vec<GroupUpdate>> {
                 ),
                 id: Some(group.id.clone()),
             };
-            let result = execute(&origin, global, std::slice::from_ref(&group))
-                .map(|mut outcomes| outcomes.remove(0));
+            let result = execute(&origin, global, Some(&group));
             GroupUpdate { label, result }
         })
         .collect())
 }
 
-/// Entries of one kind, validated against a single version.
-struct KindPlan<'a> {
-    kind: NewKind,
-    entries: Vec<&'a Entry>,
-    tag: String,
-    root: PathBuf,
-    destination: PathBuf,
-    replacing: Option<&'a Group>,
-}
-
-fn execute(origin: &Origin, global: bool, replacing: &[Group]) -> Result<Vec<Outcome>> {
+fn execute(origin: &Origin, global: bool, replacing: Option<&Group>) -> Result<Outcome> {
     let repo_id = match &origin.id {
         Some(id) => id.clone(),
         None => source::repository_name(&origin.repository)?.to_string(),
@@ -184,241 +166,168 @@ fn execute(origin: &Origin, global: bool, replacing: &[Group]) -> Result<Vec<Out
     }
     if selected.is_empty() {
         bail!(
-            "no installable packages or scripts found (expected .scrippo files declaring @info with --package or --script)"
+            "no installable files found (expected .scrippo files declaring @info with --name and --version)"
         );
     }
 
-    // One plan per kind; everything is validated before anything is published.
-    let mut plans = Vec::new();
-    for kind in [NewKind::Package, NewKind::Script] {
-        let group = replacing.iter().find(|group| group.kind == kind);
-        // An update only touches the kinds the group was installed as.
-        if !replacing.is_empty() && group.is_none() {
-            continue;
-        }
-        let entries: Vec<&Entry> = selected.iter().filter(|e| e.kind == kind).collect();
-        if entries.is_empty() {
-            continue;
-        }
-        let tag = match &staged.tag {
-            Some(tag) => tag.clone(),
-            None => directory_tag(&entries)?,
-        };
-        let version = source::version_tag(&tag).unwrap();
-        let mut names = BTreeSet::new();
-        for entry in &entries {
-            if entry.info.version != version {
-                bail!(
-                    "{}: @info version must match the selected tag",
-                    entry.relative.display()
-                );
-            }
-            if !names.insert(&entry.info.name) {
-                bail!("duplicate {} entry name: {}", kind_dir(kind), entry.info.name);
-            }
-        }
-        let (root, destination) = match group {
-            Some(group) => (group.root.clone(), group.destination.clone()),
-            None => {
-                let location = store::location(kind, global)?;
-                (location.root, location.destination)
-            }
-        };
-        plans.push(KindPlan {
-            kind,
-            entries,
-            tag,
-            root,
-            destination,
-            replacing: group,
-        });
-    }
-    for group in replacing {
-        if !plans.iter().any(|plan| plan.kind == group.kind) {
+    // Everything is validated before anything is published.
+    let tag = match &staged.tag {
+        Some(tag) => tag.clone(),
+        None => directory_tag(&selected)?,
+    };
+    let version = source::version_tag(&tag).unwrap();
+    let mut names = BTreeSet::new();
+    for entry in &selected {
+        if entry.info.version != version {
             bail!(
-                "{} no longer provides a {}",
-                origin.repository,
-                kind_name(group.kind)
+                "{}: @info version must match the selected tag",
+                entry.relative.display()
             );
         }
-    }
-
-    let mut outcomes = Vec::new();
-    let mut work = Vec::new();
-    for plan in plans {
-        if let Some(group) = plan.replacing {
-            let old = source::version_tag(&group.manifest.tag);
-            let new = source::version_tag(&plan.tag);
-            let newer = match (old, new) {
-                (Some(old), Some(new)) => new > old,
-                _ => plan.tag != group.manifest.tag,
-            };
-            if !newer {
-                outcomes.push(Outcome::UpToDate {
-                    names: plan.entries.iter().map(|e| e.info.name.clone()).collect(),
-                    version: group.manifest.tag.clone(),
-                });
-                continue;
-            }
+        if !names.insert(&entry.info.name) {
+            bail!("duplicate entry name: {}", entry.info.name);
         }
-        work.push(plan);
     }
 
-    let mut locks = Vec::new();
-    // Prepare: copy the staged tree beside its destination, run pre-install hooks, compile.
-    let mut prepared = Vec::new();
-    for plan in &work {
-        fs::create_dir_all(&plan.destination)?;
-        let destination = plan.destination.canonicalize()?;
-        fs::create_dir_all(&plan.root)?;
-        let root = plan.root.canonicalize()?;
-        let scratch = tempfile::Builder::new()
-            .prefix(".scrippo-install-")
-            .tempdir_in(&destination)?;
-        let content = scratch.path().join("content");
-        let content_source = content.join("source");
-        source::copy_tree(&source, &content_source)?;
-        run_install_hooks(&content_source, &plan.entries, "pre-install")?;
+    if let Some(group) = replacing {
+        let old = source::version_tag(&group.manifest.tag);
+        let newer = match old {
+            Some(old) => version > old,
+            None => tag != group.manifest.tag,
+        };
+        if !newer {
+            return Ok(Outcome::UpToDate {
+                names: selected.iter().map(|e| e.info.name.clone()).collect(),
+                version: group.manifest.tag.clone(),
+            });
+        }
+    }
 
-        let mut artifacts = Vec::new();
-        let mut metadata = Vec::new();
-        for entry in &plan.entries {
-            let file = content_source.join(&entry.relative);
-            let artifact = match plan.kind {
-                NewKind::Package => {
-                    let bash = scriptopotamus::compile_package(&file, &content_source)?;
-                    let output = content
-                        .join("compiled")
-                        .join(format!("{}.bash", entry.info.name));
-                    fs::create_dir_all(output.parent().unwrap())?;
-                    fs::write(&output, bash)?;
-                    source::checked(Command::new("bash").arg("-n").arg(&output))?;
-                    output.strip_prefix(&content)?.to_path_buf()
-                }
-                NewKind::Script => PathBuf::from("source").join(&entry.relative),
-            };
-            artifacts.push((entry.info.name.clone(), artifact));
-            metadata.push(ManifestEntry {
+    let (root, destination) = match replacing {
+        Some(group) => (group.root.clone(), group.destination.clone()),
+        None => {
+            let location = store::location(global)?;
+            (location.root, location.destination)
+        }
+    };
+
+    // Prepare: copy the staged tree beside its destination and run pre-install hooks.
+    fs::create_dir_all(&destination)?;
+    let destination = destination.canonicalize()?;
+    fs::create_dir_all(&root)?;
+    let root = root.canonicalize()?;
+    let scratch = tempfile::Builder::new()
+        .prefix(".scrippo-install-")
+        .tempdir_in(&destination)?;
+    let content = scratch.path().join("content");
+    let content_source = content.join("source");
+    source::copy_tree(&source, &content_source)?;
+    run_install_hooks(&content_source, &selected, "pre-install")?;
+
+    let manifest = Manifest {
+        repository: origin.repository.clone(),
+        tag: tag.clone(),
+        commit: staged.commit.clone(),
+        entries: selected
+            .iter()
+            .map(|entry| ManifestEntry {
                 name: entry.info.name.clone(),
                 version: source::version_string(&entry.info.version),
                 description: entry.info.description.clone(),
                 author: entry.info.metadata.author.clone(),
                 license: entry.info.metadata.license.clone(),
                 repository: entry.info.metadata.repository.clone(),
-                kind: kind_name(plan.kind).to_string(),
                 autoload: entry.info.metadata.autoload,
                 source: entry.relative.to_string_lossy().into_owned(),
-            });
-        }
-        let manifest = Manifest {
-            repository: origin.repository.clone(),
-            tag: plan.tag.clone(),
-            commit: staged.commit.clone(),
-            kind: kind_dir(plan.kind).to_string(),
-            entries: metadata,
-            registry: origin.registry.clone(),
-            destination: store::relative_path(&root, &destination)
-                .to_string_lossy()
-                .into_owned(),
-        };
-        store::write_manifest_at(&content, &manifest)?;
-        prepared.push(Prepared {
-            publication: None,
-            scratch,
-            root,
-            destination,
-            artifacts,
-        });
-    }
+            })
+            .collect(),
+        registry: origin.registry.clone(),
+        destination: store::relative_path(&root, &destination)
+            .to_string_lossy()
+            .into_owned(),
+    };
+    store::write_manifest_at(&content, &manifest)?;
 
     // Publish. Cooperating installers serialize on a lock directory per destination, and each
     // public link is created with no-clobber semantics. A failure rolls back everything this
     // run created and restores whatever it replaced.
-    for (plan, prepared) in work.iter().zip(prepared.iter_mut()) {
-        let lock = prepared.destination.join(".scrippo-install.lock");
-        fs::create_dir(&lock).context("another install is publishing here (or .scrippo-install.lock remains from an interrupted process)")?;
-        locks.push(LockDir(lock));
+    let lock = destination.join(".scrippo-install.lock");
+    fs::create_dir(&lock).context("another install is publishing here (or .scrippo-install.lock remains from an interrupted process)")?;
+    let _lock = LockDir(lock);
 
-        let repo_dir = store::group_dir(&prepared.root, plan.kind, &repo_id);
-        let mut publication = Publication {
-            files: Vec::new(),
-            repository: None,
-            backups: Vec::new(),
-            committed: false,
-        };
-        if let Some(group) = plan.replacing {
-            let backup = prepared.scratch.path().join("previous");
-            fs::create_dir_all(&backup)?;
-            let old_dir = group.dir();
-            let moved = backup.join("group");
-            fs::rename(&old_dir, &moved)
-                .with_context(|| format!("failed to move aside {}", old_dir.display()))?;
-            publication.backups.push((old_dir, moved));
-            for entry in &group.manifest.entries {
-                let public = group.public_file(&entry.name);
-                if fs::symlink_metadata(&public).is_ok() {
-                    let moved = backup.join(format!("link-{}", entry.name));
-                    fs::rename(&public, &moved)?;
-                    publication.backups.push((public, moved));
-                }
+    let mut publication = Publication {
+        files: Vec::new(),
+        repository: None,
+        backups: Vec::new(),
+        committed: false,
+    };
+    if let Some(group) = replacing {
+        let backup = scratch.path().join("previous");
+        fs::create_dir_all(&backup)?;
+        let old_dir = group.dir();
+        let moved = backup.join("group");
+        fs::rename(&old_dir, &moved)
+            .with_context(|| format!("failed to move aside {}", old_dir.display()))?;
+        publication.backups.push((old_dir, moved));
+        for entry in &group.manifest.entries {
+            let public = group.public_file(&entry.name);
+            if fs::symlink_metadata(&public).is_ok() {
+                let moved = backup.join(format!("link-{}", entry.name));
+                fs::rename(&public, &moved)?;
+                publication.backups.push((public, moved));
             }
-        }
-        prepared.publication = Some(publication);
-        let publication = prepared.publication.as_mut().unwrap();
-
-        for entry in &plan.entries {
-            for ext in ["scrippo", "bash"] {
-                let path = prepared.destination.join(format!("{}.{ext}", entry.info.name));
-                if fs::symlink_metadata(&path).is_ok() {
-                    bail!(
-                        "destination already exists: {} (use `scrippolib update {}` to upgrade)",
-                        path.display(),
-                        entry.info.name
-                    );
-                }
-            }
-        }
-        fs::create_dir_all(repo_dir.parent().unwrap())?;
-        fs::create_dir(&repo_dir).context("already installed at this destination")?;
-        publication.repository = Some(repo_dir.clone());
-        fs::rename(prepared.scratch.path().join("content"), repo_dir.join("content"))?;
-        for (name, relative) in &prepared.artifacts {
-            let stored = repo_dir.join("content").join(relative);
-            let public = prepared.destination.join(store::public_file_name(plan.kind, name));
-            match plan.kind {
-                NewKind::Package => fs::hard_link(&stored, &public)?,
-                NewKind::Script => script_link(&store::relative_path(&prepared.destination, &stored), &public)?,
-            }
-            publication.files.push(public);
         }
     }
 
-    for (plan, prepared) in work.iter().zip(&prepared) {
-        let repo_dir = store::group_dir(&prepared.root, plan.kind, &repo_id);
-        run_install_hooks(&repo_dir.join("content/source"), &plan.entries, "post-install")?;
+    for entry in &selected {
+        for ext in ["scrippo", "bash"] {
+            let path = destination.join(format!("{}.{ext}", entry.info.name));
+            if fs::symlink_metadata(&path).is_ok() {
+                bail!(
+                    "destination already exists: {} (use `scrippolib update {}` to upgrade)",
+                    path.display(),
+                    entry.info.name
+                );
+            }
+        }
     }
 
-    for (plan, mut prepared) in work.iter().zip(prepared) {
-        let publication = prepared.publication.as_mut().unwrap();
-        publication.committed = true;
-        outcomes.push(Outcome::Installed(Installed {
-            kind: plan.kind,
-            tag: plan.tag.clone(),
-            commit: staged.commit.clone(),
-            entries: plan
-                .entries
-                .iter()
-                .map(|e| (e.info.name.clone(), source::version_string(&e.info.version)))
-                .collect(),
-            files: publication.files.clone(),
-            replaced: plan.replacing.map(|group| group.manifest.tag.clone()),
-        }));
+    // An older package group and script group may share an id; updating moves both here.
+    let mut repo_dir = store::group_dir(&root, &repo_id);
+    if replacing.is_some() {
+        let mut number = 2;
+        while repo_dir.exists() {
+            repo_dir = store::group_dir(&root, &format!("{repo_id}-{number}"));
+            number += 1;
+        }
     }
-    drop(locks);
-    Ok(outcomes)
+    fs::create_dir_all(repo_dir.parent().unwrap())?;
+    fs::create_dir(&repo_dir).context("already installed at this destination")?;
+    publication.repository = Some(repo_dir.clone());
+    fs::rename(&content, repo_dir.join("content"))?;
+    for entry in &selected {
+        let stored = repo_dir.join("content/source").join(&entry.relative);
+        let public = destination.join(format!("{}.scrippo", entry.info.name));
+        file_link(&store::relative_path(&destination, &stored), &public)?;
+        publication.files.push(public);
+    }
+
+    run_install_hooks(&repo_dir.join("content/source"), &selected, "post-install")?;
+
+    publication.committed = true;
+    Ok(Outcome::Installed(Installed {
+        tag,
+        commit: staged.commit,
+        entries: selected
+            .iter()
+            .map(|e| (e.info.name.clone(), source::version_string(&e.info.version)))
+            .collect(),
+        files: publication.files.clone(),
+        replaced: replacing.map(|group| group.manifest.tag.clone()),
+    }))
 }
 
-fn directory_tag(entries: &[&Entry]) -> Result<String> {
+fn directory_tag(entries: &[Entry]) -> Result<String> {
     let version = &entries[0].info.version;
     if entries.iter().any(|entry| &entry.info.version != version) {
         bail!("directory entries must share one @info version when --tag is omitted");
@@ -426,18 +335,9 @@ fn directory_tag(entries: &[&Entry]) -> Result<String> {
     Ok(source::version_string(version))
 }
 
-struct Prepared {
-    // Dropped first, so a failed publish rolls back before the scratch directory goes.
-    publication: Option<Publication>,
-    scratch: tempfile::TempDir,
-    root: PathBuf,
-    destination: PathBuf,
-    artifacts: Vec<(String, PathBuf)>,
-}
-
 /// Run each entry's `@hook <phase>` blocks. A hook runs as its own script made from the
 /// entry's `@import` lines and the hook body, with the source tree as the working directory.
-fn run_install_hooks(source: &Path, entries: &[&Entry], phase: &str) -> Result<()> {
+fn run_install_hooks(source: &Path, entries: &[Entry], phase: &str) -> Result<()> {
     for entry in entries {
         let file = source.join(&entry.relative);
         let program = scriptopotamus::parse::parse_file(&file)?;
@@ -504,12 +404,12 @@ fn run_hook_script(
 }
 
 #[cfg(unix)]
-fn script_link(source: &Path, destination: &Path) -> std::io::Result<()> {
+fn file_link(source: &Path, destination: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(source, destination)
 }
 
 #[cfg(windows)]
-fn script_link(source: &Path, destination: &Path) -> std::io::Result<()> {
+fn file_link(source: &Path, destination: &Path) -> std::io::Result<()> {
     std::os::windows::fs::symlink_file(source, destination)
 }
 
