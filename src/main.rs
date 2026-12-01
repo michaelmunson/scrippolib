@@ -1,10 +1,12 @@
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use scriptopotamus::paths;
+use scrippolib::authored::{self, Authored};
 use scrippolib::config::{self, Config};
 use scrippolib::install::{self, Outcome, Request};
 use scrippolib::source::{self, Target};
-use scrippolib::{kind_name, registry, store};
+use scrippolib::{editor, kind_name, registry, store, table};
+use std::io::Write;
 
 #[derive(Parser, Debug)]
 #[command(name = "scrippolib", version, about = "Package manager for scrippo packages and scripts")]
@@ -17,10 +19,24 @@ struct Cli {
 enum Command {
     /// Initialize a new scrippolib project (creates .scrippo here)
     Init,
-    /// Create a new package or script and open it in the configured editor
+    /// Create a new package or script and open it in your editor
     New {
         #[command(subcommand)]
         kind: NewCommand,
+    },
+    /// Open a package or script you wrote in your editor
+    Edit {
+        name: String,
+        /// Look in ~/.scrippo (or SCRIPPO_HOME) instead of the current project
+        #[arg(short, long)]
+        global: bool,
+    },
+    /// Delete a package or script you wrote, after asking for confirmation
+    Delete {
+        name: String,
+        /// Look in ~/.scrippo (or SCRIPPO_HOME) instead of the current project
+        #[arg(short, long)]
+        global: bool,
     },
     /// Install a package or script from the registry, a Git repository, or a directory
     Install {
@@ -57,7 +73,7 @@ enum Command {
         #[arg(short, long)]
         global: bool,
     },
-    /// Print settings, or set them (registry=<url>)
+    /// Print settings, or set them (registry=<url>, editor=<command>)
     Configure {
         #[arg(value_name = "KEY=VALUE")]
         options: Vec<String>,
@@ -103,8 +119,12 @@ fn run(cli: Cli) -> Result<()> {
             };
             let path = scrippolib::create::create(kind, global, &name)?;
             println!("created {}", path.display());
-            scrippolib::create::open_in_editor(&path)
+            editor::open(&path)
+                .with_context(|| format!("created {}, but could not edit it", path.display()))?;
+            Ok(())
         }
+        Command::Edit { name, global } => run_edit(&name, global),
+        Command::Delete { name, global } => run_delete(&name, global),
         Command::Install { name, global, tag } => run_install(&name, global, tag),
         Command::Update { name, global } => run_update(name.as_deref(), global),
         Command::Uninstall { name, global } => {
@@ -188,16 +208,15 @@ fn run_update(name: Option<&str>, global: bool) -> Result<()> {
 }
 
 fn run_list(global: bool) -> Result<()> {
-    let listed = store::list(global)?;
-    let width = listed.iter().map(|item| item.name.len()).max().unwrap_or(0);
-    for item in listed {
-        println!(
-            "{:<width$}  {:<8}  {:<7}  {}",
-            item.name,
-            item.version,
-            kind_name(item.kind),
-            item.origin
-        );
+    let rows: Vec<_> = store::list(global)?
+        .into_iter()
+        .map(|item| {
+            let kind = kind_name(item.kind).to_string();
+            [item.name, item.version, kind, item.origin]
+        })
+        .collect();
+    if !rows.is_empty() {
+        print!("{}", table::render(["NAME", "VERSION", "KIND", "SOURCE"], &rows));
     }
     Ok(())
 }
@@ -244,6 +263,59 @@ fn run_info(name: &str, global: bool) -> Result<()> {
         println!("installed:   no (scrippolib install {name})");
     }
     Ok(())
+}
+
+fn run_edit(name: &str, global: bool) -> Result<()> {
+    let mut files = authored::find(global, name)?;
+    let file = if files.len() == 1 {
+        files.remove(0)
+    } else {
+        choose(files)?
+    };
+    if !editor::open(&file.path)? {
+        bail!(
+            "no editor to open {} (set one with `scrippolib configure editor=<command>`)",
+            file.path.display()
+        );
+    }
+    Ok(())
+}
+
+/// Ask which of several files sharing a name is meant.
+fn choose(mut files: Vec<Authored>) -> Result<Authored> {
+    for (index, file) in files.iter().enumerate() {
+        println!("{}) {}", index + 1, authored::describe(file));
+    }
+    let answer = ask(&format!("edit which? [1-{}] ", files.len()))?;
+    match answer.parse::<usize>() {
+        Ok(number) if (1..=files.len()).contains(&number) => Ok(files.remove(number - 1)),
+        _ => bail!("nothing selected"),
+    }
+}
+
+fn run_delete(name: &str, global: bool) -> Result<()> {
+    for file in authored::find(global, name)? {
+        let answer = ask(&format!("delete {}? [y/N] ", authored::describe(&file)))?;
+        if matches!(answer.to_ascii_lowercase().as_str(), "y" | "yes") {
+            std::fs::remove_file(&file.path)
+                .with_context(|| format!("failed to delete {}", file.path.display()))?;
+            println!("deleted {}", file.path.display());
+        } else {
+            println!("kept {}", file.path.display());
+        }
+    }
+    Ok(())
+}
+
+/// Print `prompt` and read one trimmed line; end of input reads as an empty answer.
+fn ask(prompt: &str) -> Result<String> {
+    print!("{prompt}");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    if std::io::stdin().read_line(&mut line)? == 0 {
+        println!();
+    }
+    Ok(line.trim().to_string())
 }
 
 fn field(label: &str, value: Option<&str>) {

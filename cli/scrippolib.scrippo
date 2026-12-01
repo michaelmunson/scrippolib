@@ -12,7 +12,7 @@ if [[ ${1-} == -V || ${1-} == --version ]]
 .init()
   core init
 
-#? Create a new package or script and open it in the configured editor
+#? Create a new package or script and open it in your editor
 .new()
   #? Create a package in .scrippo/lib (needs `scrippolib init`)
   .package(
@@ -33,6 +33,26 @@ if [[ ${1-} == -V || ${1-} == --version ]]
     args=()
     [[ $global == true ]] && args+=(--global)
     core new script "${args[@]}" -- "$name"
+
+#? Open a package or script you wrote in your editor
+.edit(
+  name
+  #? Look in ~/.scrippo (or SCRIPPO_HOME) instead of the current project
+  [-g / --global]
+)
+  args=()
+  [[ $global == true ]] && args+=(--global)
+  core edit "${args[@]}" -- "$name"
+
+#? Delete a package or script you wrote, after asking for confirmation
+.delete(
+  name
+  #? Look in ~/.scrippo (or SCRIPPO_HOME) instead of the current project
+  [-g / --global]
+)
+  args=()
+  [[ $global == true ]] && args+=(--global)
+  core delete "${args[@]}" -- "$name"
 
 #? Install a package or script: <name> is a registry name, a Git URL or a directory (use ./dir for a directory)
 .install(
@@ -83,6 +103,6 @@ if [[ ${1-} == -V || ${1-} == --version ]]
   [[ $global == true ]] && args+=(--global)
   core info "${args[@]}" -- "$name"
 
-#? Print settings, or set them: registry=<url>
+#? Print settings, or set them: registry=<url> editor=<command>
 .configure(*options)
   core configure "${options[@]}"

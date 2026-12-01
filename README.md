@@ -5,13 +5,15 @@ The package manager for [scrippo](../scriptopotamus) packages and scripts. It re
 
 ```bash
 scrippolib init                         # create .scrippo in this directory
-scrippolib new package|script <name> [-g]  # create a starter file (with @info), open the configured editor
+scrippolib new package|script <name> [-g]  # create a starter file (with @info), open your editor
+scrippolib edit <name> [-g]             # open a package or script you wrote
+scrippolib delete <name> [-g]           # delete one, after asking
 scrippolib install <name> [-g]          # registry name, Git URL/repository, or directory
 scrippolib update [<name>] [-g]         # one install, or everything in the scope
 scrippolib uninstall <name> [-g]
 scrippolib list [-g]
 scrippolib info <name> [-g]             # installed metadata, else the registry's entry
-scrippolib configure [registry=<url>]   # print / set settings
+scrippolib configure [<key>=<value>]    # print / set settings: registry, editor
 scrippolib --help
 scrippolib --version
 ```
@@ -31,6 +33,25 @@ Sources behave as `scrippo -i` did: every `.scrippo` file whose `@info` declares
 `--script` is installed, packages are compiled in a sandbox to `<name>.bash`, scripts keep their
 source tree and are linked as `<name>.scrippo`, `@hook pre-install` / `post-install` run, and a
 failed install or update leaves the previous state intact.
+
+## Your own packages and scripts
+
+`edit` and `delete` work on the `<name>.scrippo` files you write, such as those `new` creates:
+without `-g`, in the project's `.scrippo/lib` and the current directory; with it, in the global
+`lib` and `scripts`. When a package and a script share the name, `edit` asks which one and
+`delete` asks about each. Installed entries are refused; use `update` and `uninstall` for those.
+
+### Editor
+
+`new` and `edit` use the first of:
+
+1. `scrippolib configure editor=<command>` (for example `editor=nvim` or `editor='code --wait'`;
+   `editor=` unsets it)
+2. scrippo's own `editor` setting (`scrippo --configure editor=...`)
+3. `nvim`, then `$VISUAL`, `$EDITOR`, `vim`, `vi` and `nano`
+
+The file path is appended to the command. An editor found by step 3 is only opened from an
+interactive terminal; otherwise `new` just creates the file.
 
 ## Registry
 

@@ -1,9 +1,7 @@
-//! `scrippolib new`: create a package or script file and open it in the configured editor.
+//! `scrippolib new`: create a package or script file.
 use anyhow::{Context, Result, bail};
-use scriptopotamus::config::Config;
 use scriptopotamus::paths::{self, NewKind};
 use std::path::PathBuf;
-use std::process::Command;
 
 /// Create `<name>.scrippo` for `kind`: a package in `.scrippo/lib` (or `~/.scrippo/lib`),
 /// a script in the current directory (or `~/.scrippo/scripts`).
@@ -29,23 +27,4 @@ pub fn create(kind: NewKind, global: bool, name: &str) -> Result<PathBuf> {
     };
     std::fs::write(&path, body).with_context(|| format!("failed to write {}", path.display()))?;
     Ok(path)
-}
-
-/// Open `path` with the editor from `scrippo --configure editor=...`, when one is set.
-pub fn open_in_editor(path: &std::path::Path) -> Result<()> {
-    let editor = Config::load()?.editor;
-    if editor.is_empty() {
-        return Ok(());
-    }
-    let status = Command::new("bash")
-        .arg("-c")
-        .arg(format!("{editor} \"$@\""))
-        .arg("scrippolib-editor")
-        .arg(path)
-        .status()
-        .with_context(|| format!("created {}, but failed to launch editor", path.display()))?;
-    if !status.success() {
-        bail!("created {}, but editor exited with {status}", path.display());
-    }
-    Ok(())
 }
