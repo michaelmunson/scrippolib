@@ -31,7 +31,9 @@
           if ! $answer
                throw 1 "Push Aborted"
           git push
-          git tag "v$new_version"
+          gittag="v$new_version"
+          git tag "$gittag"
+          git push origin "$gittag"
 
      .set(version<str>)
           if $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$
