@@ -50,6 +50,6 @@
      [--sudo]
 )
      if $sudo
-          sudo make install
+          make sudo-install
      else
           make install

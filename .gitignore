@@ -1,2 +1,5 @@
 /target
 .local*
+.claude
+.codex
+.scrippo
