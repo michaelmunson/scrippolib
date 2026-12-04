@@ -1,6 +1,6 @@
-//! `scrippolib edit` and `delete`: the files the user writes, such as the ones
-//! `scrippolib new` creates. Installed files are left to `update` and `uninstall`.
-use crate::store::{self, INSTALLED_DIR};
+//! `bloat edit` and `delete`: the files the user writes, such as the ones
+//! `bloat new` creates. Installed files are left to `update` and `uninstall`.
+use crate::store;
 use anyhow::{Context, Result, bail};
 use scriptopotamus::paths;
 use std::fs;
@@ -44,7 +44,7 @@ pub fn find(global: bool, name: &str) -> Result<Vec<PathBuf>> {
         if installed || !store::find(global, &stem)?.is_empty() {
             let flag = if global { " -g" } else { "" };
             bail!(
-                "'{stem}' was installed by scrippolib (use `scrippolib update {stem}{flag}` or `scrippolib uninstall {stem}{flag}`)"
+                "'{stem}' was installed by bloat (use `bloat update {stem}{flag}` or `bloat uninstall {stem}{flag}`)"
             );
         }
         let scope = if global { "globally" } else { "here" };
@@ -58,6 +58,6 @@ fn is_install_link(path: &Path) -> bool {
     fs::read_link(path).is_ok_and(|target| {
         target
             .components()
-            .any(|part| part.as_os_str() == INSTALLED_DIR)
+            .any(|part| paths::is_install_store(part.as_os_str()))
     })
 }

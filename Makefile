@@ -1,13 +1,13 @@
 .PHONY: build build-release test install
 
-# `scrippolib` is a scrippo script (cli/scrippolib.scrippo) compiled to bash, wrapping the
-# `scrippolib-core` Rust binary that sits next to it. Compiling it needs `scrippo-core`.
+# `bloat` is a scrippo script (cli/bloat.scrippo) compiled to bash, wrapping the
+# `bloat-core` Rust binary that sits next to it. Compiling it needs `scrippo-core`.
 SCRIPPO_CORE ?= scrippo-core
 
 define wrapper
-$(SCRIPPO_CORE) -c cli/scrippolib.scrippo > target/$(1)/scrippolib.tmp
-chmod 755 target/$(1)/scrippolib.tmp
-mv target/$(1)/scrippolib.tmp target/$(1)/scrippolib
+$(SCRIPPO_CORE) -c cli/bloat.scrippo > target/$(1)/bloat.tmp
+chmod 755 target/$(1)/bloat.tmp
+mv target/$(1)/bloat.tmp target/$(1)/bloat
 endef
 
 build:
@@ -22,9 +22,9 @@ test:
 	cargo test
 
 install: build-release
-	install -m 755 target/release/scrippolib-core /usr/local/bin/scrippolib-core
-	install -m 755 target/release/scrippolib /usr/local/bin/scrippolib
+	install -m 755 target/release/bloat-core /usr/local/bin/bloat-core
+	install -m 755 target/release/bloat /usr/local/bin/bloat
 
 sudo-install: build-release
-	sudo install -m 755 target/release/scrippolib-core /usr/local/bin/scrippolib-core
-	sudo install -m 755 target/release/scrippolib /usr/local/bin/scrippolib
+	sudo install -m 755 target/release/bloat-core /usr/local/bin/bloat-core
+	sudo install -m 755 target/release/bloat /usr/local/bin/bloat

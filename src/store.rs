@@ -1,35 +1,31 @@
 //! What is installed where: install locations, manifests, listing and removal.
 //!
 //! An install of one source (a repository, directory, or registry entry) is a *group*,
-//! stored at `<root>/.scrippolib/installs/<id>/content/` with an `install.json` manifest,
+//! stored at `<root>/.bloat/installs/<id>/content/` with an `install.json` manifest,
 //! where `<root>` is the project's `.scrippo` directory (or the global one). The public
 //! `<name>.scrippo` files live in the destination and link into the group.
 //!
-//! Older versions told packages and scripts apart, under `.scrippolib/packages` (public
-//! files compiled to `<name>.bash`) and `.scrippolib/scripts`. Those are still read, and
-//! move to `installs` when they are updated.
+//! Earlier stores and their separate package and script layouts are still read.
+//! Updating a group moves it into the current store.
 use anyhow::{Context, Result, bail};
 use scriptopotamus::paths;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const INSTALLED_DIR: &str = ".scrippolib";
 const INSTALLS_DIR: &str = "installs";
 
 /// How a group is laid out on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layout {
     Current,
-    /// From `.scrippolib/packages`: public files are compiled `<name>.bash`.
+    /// From `packages`: public files are compiled `<name>.bash`.
     OldCompiled,
-    /// From `.scrippolib/scripts`: a local one lives in the directory it was installed from.
+    /// From `scripts`: a local one lives in the directory it was installed from.
     OldLinked,
 }
 
 impl Layout {
-    const ALL: [Layout; 3] = [Layout::Current, Layout::OldCompiled, Layout::OldLinked];
-
     fn dir(self) -> &'static str {
         match self {
             Layout::Current => INSTALLS_DIR,
@@ -84,8 +80,9 @@ pub struct ManifestEntry {
 #[derive(Debug, Clone)]
 pub struct Group {
     pub layout: Layout,
-    /// The `.scrippo` directory holding `.scrippolib`.
+    /// The `.scrippo` directory holding the install store.
     pub root: PathBuf,
+    pub dir: PathBuf,
     /// Directory holding the public files.
     pub destination: PathBuf,
     pub id: String,
@@ -93,13 +90,6 @@ pub struct Group {
 }
 
 impl Group {
-    pub fn dir(&self) -> PathBuf {
-        self.root
-            .join(INSTALLED_DIR)
-            .join(self.layout.dir())
-            .join(&self.id)
-    }
-
     pub fn public_file(&self, name: &str) -> PathBuf {
         let extension = match self.layout {
             Layout::OldCompiled => "bash",
@@ -115,7 +105,7 @@ impl Group {
 
 /// Where a new install called `id` is stored.
 pub fn group_dir(root: &Path, id: &str) -> PathBuf {
-    root.join(INSTALLED_DIR).join(INSTALLS_DIR).join(id)
+    root.join(paths::INSTALL_STORE).join(INSTALLS_DIR).join(id)
 }
 
 /// Where files are kept: the store root and the lib for the public files.
@@ -134,7 +124,7 @@ pub fn location(global: bool) -> Result<Location> {
     }
     let cwd = std::env::current_dir().context("failed to get current directory")?;
     let root = paths::require_project_scrippo_dir(&cwd)
-        .map_err(|_| anyhow::anyhow!("run `scrippolib init` to initialize your environment"))?;
+        .map_err(|_| anyhow::anyhow!("run `bloat init` to initialize your environment"))?;
     let destination = root.join("lib");
     Ok(Location { root, destination })
 }
@@ -181,15 +171,21 @@ pub fn write_manifest(group_dir: &Path, manifest: &Manifest) -> Result<()> {
         .with_context(|| format!("failed to write {}", file.display()))
 }
 
-/// Every installed group in the local or global scope, sorted by id within each layout.
+/// Every installed group in the local or global scope, sorted by id within each store layout.
 pub fn groups(global: bool) -> Result<Vec<Group>> {
     let mut groups = Vec::new();
     let Some(root) = existing_root(global)? else {
         return Ok(groups);
     };
     let cwd = std::env::current_dir().ok().and_then(|cwd| cwd.canonicalize().ok());
-    for layout in Layout::ALL {
-        let store = root.join(INSTALLED_DIR).join(layout.dir());
+    let stores = [
+        (paths::INSTALL_STORE, Layout::Current),
+        (paths::LEGACY_INSTALL_STORE, Layout::Current),
+        (paths::LEGACY_INSTALL_STORE, Layout::OldCompiled),
+        (paths::LEGACY_INSTALL_STORE, Layout::OldLinked),
+    ];
+    for (name, layout) in stores {
+        let store = root.join(name).join(layout.dir());
         let Ok(items) = fs::read_dir(&store) else {
             continue;
         };
@@ -200,7 +196,8 @@ pub fn groups(global: bool) -> Result<Vec<Group>> {
             .collect();
         ids.sort();
         for id in ids {
-            match read_manifest(&store.join(&id)) {
+            let dir = store.join(&id);
+            match read_manifest(&dir) {
                 Ok(manifest) => {
                     let relative = match manifest.destination.as_str() {
                         "" => layout.default_destination(),
@@ -217,12 +214,13 @@ pub fn groups(global: bool) -> Result<Vec<Group>> {
                     groups.push(Group {
                         layout,
                         root: root.clone(),
+                        dir,
                         destination,
                         id,
                         manifest,
                     });
                 }
-                Err(err) => eprintln!("warning: skipping {}: {err:#}", store.join(&id).display()),
+                Err(err) => eprintln!("warning: skipping {}: {err:#}", dir.display()),
             }
         }
     }
@@ -279,7 +277,7 @@ pub fn uninstall(global: bool, name: &str) -> Result<Vec<PathBuf>> {
             removed.push(public);
         }
         group.manifest.entries.retain(|entry| entry.name != name);
-        let dir = group.dir();
+        let dir = group.dir;
         if group.manifest.entries.is_empty() {
             fs::remove_dir_all(&dir)
                 .with_context(|| format!("failed to remove {}", dir.display()))?;

@@ -7,7 +7,7 @@ use std::process::Command;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Editor {
-    /// Set by the user, with `scrippolib configure editor=...` or scrippo's `editor`.
+    /// Set by the user, with `bloat configure editor=...` or scrippo's `editor`.
     Configured(String),
     /// Found on this system because nothing is configured.
     Detected(String),
@@ -74,7 +74,7 @@ pub fn open(path: &Path) -> Result<bool> {
     let status = Command::new("bash")
         .arg("-c")
         .arg(format!("{command} \"$@\""))
-        .arg("scrippolib-editor")
+        .arg("bloat-editor")
         .arg(path)
         .status()
         .context("failed to launch editor")?;

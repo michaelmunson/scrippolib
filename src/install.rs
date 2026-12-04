@@ -141,7 +141,7 @@ fn execute(origin: &Origin, global: bool, replacing: Option<&Group>) -> Result<O
         None => source::repository_name(&origin.repository)?.to_string(),
     };
     let temp = tempfile::Builder::new()
-        .prefix("scrippolib-")
+        .prefix("bloat-")
         .tempdir()
         .context("failed to create a temporary directory")?;
     let source = temp.path().join("source");
@@ -264,7 +264,7 @@ fn execute(origin: &Origin, global: bool, replacing: Option<&Group>) -> Result<O
     if let Some(group) = replacing {
         let backup = scratch.path().join("previous");
         fs::create_dir_all(&backup)?;
-        let old_dir = group.dir();
+        let old_dir = group.dir.clone();
         let moved = backup.join("group");
         fs::rename(&old_dir, &moved)
             .with_context(|| format!("failed to move aside {}", old_dir.display()))?;
@@ -284,7 +284,7 @@ fn execute(origin: &Origin, global: bool, replacing: Option<&Group>) -> Result<O
             let path = destination.join(format!("{}.{ext}", entry.info.name));
             if fs::symlink_metadata(&path).is_ok() {
                 bail!(
-                    "destination already exists: {} (use `scrippolib update {}` to upgrade)",
+                    "destination already exists: {} (use `bloat update {}` to upgrade)",
                     path.display(),
                     entry.info.name
                 );

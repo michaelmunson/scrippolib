@@ -13,7 +13,7 @@ pub struct Fetched {
 
 /// Fetch the registry's default branch and list what it offers.
 pub fn fetch(registry: &str) -> Result<Fetched> {
-    let temp = tempfile::Builder::new().prefix("scrippolib-registry-").tempdir()?;
+    let temp = tempfile::Builder::new().prefix("bloat-registry-").tempdir()?;
     let root = temp.path().join("source");
     std::fs::create_dir_all(&root)?;
     let repository = source::normalize_repository(registry);

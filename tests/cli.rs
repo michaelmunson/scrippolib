@@ -22,10 +22,10 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_scrippolib-core"))
+        Command::new(env!("CARGO_BIN_EXE_bloat-core"))
             .current_dir(&self.project)
             .env("SCRIPPO_HOME", &self.home)
-            .env("SCRIPPOLIB_CONFIG", self.root.join("scrippolib.config"))
+            .env("BLOAT_CONFIG", self.root.join("bloat.config"))
             .args(args)
             .output()
             .unwrap()
@@ -51,7 +51,7 @@ impl Fixture {
         self.project.join(".scrippo/lib")
     }
 
-    /// A plain-directory registry; configure scrippolib to use it.
+    /// A plain-directory registry; configure bloat to use it.
     fn registry(&self) -> Registry {
         let dir = self.root.join("registry");
         fs::create_dir_all(&dir).unwrap();
@@ -134,7 +134,7 @@ fn init_creates_the_project_environment_and_local_installs_require_it() {
     let f = Fixture::new();
     let registry = f.registry();
     registry.entry("util", "1.0.0", "util() -> \"u\"\n");
-    f.fails(&["install", "util"], "run `scrippolib init`");
+    f.fails(&["install", "util"], "run `bloat init`");
     assert!(f.ok(&["init"]).contains("initialized"));
     assert!(f.project.join(".scrippo").is_dir());
     f.ok(&["install", "util"]);
@@ -144,7 +144,7 @@ fn init_creates_the_project_environment_and_local_installs_require_it() {
 #[test]
 fn configure_prints_and_sets_the_registry() {
     let f = Fixture::new();
-    assert!(f.ok(&["configure"]).contains("registry=https://github.com/michaelmunson/scrippolib-registry"));
+    assert!(f.ok(&["configure"]).contains("registry=https://github.com/michaelmunson/bloat-registry"));
     f.ok(&["configure", "registry=https://example.com/reg"]);
     assert_eq!(f.ok(&["configure"]), "registry=https://example.com/reg\neditor=\n");
     f.ok(&["configure", "editor=code --wait"]);
@@ -158,6 +158,33 @@ fn configure_prints_and_sets_the_registry() {
     f.fails(&["configure", "color=blue"], "unknown config key 'color'");
     f.fails(&["configure", "registry"], "expected key=value");
     f.fails(&["configure", "registry="], "registry must be");
+}
+
+#[test]
+fn configure_carries_forward_existing_settings() {
+    let f = Fixture::new();
+    let old_config = f.home.join("scrippolib.config");
+    let old_settings = "registry=/previous/registry\neditor=vim\n";
+    fs::write(&old_config, old_settings).unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_bloat-core"))
+            .current_dir(&f.project)
+            .env("SCRIPPO_HOME", &f.home)
+            .env_remove("BLOAT_CONFIG")
+            .env_remove("SCRIPPOLIB_CONFIG")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+        text(&output)
+    };
+    assert_eq!(run(&["configure"]), old_settings);
+    run(&["configure", "editor=nvim"]);
+    assert_eq!(
+        fs::read_to_string(f.home.join("bloat.config")).unwrap(),
+        "registry=/previous/registry\neditor=nvim\n"
+    );
+    assert_eq!(fs::read_to_string(old_config).unwrap(), old_settings);
 }
 
 #[test]
@@ -175,12 +202,12 @@ fn registry_names_install_update_list_info_and_uninstall() {
     let list = f.ok(&["list"]);
     assert!(list.contains("util") && list.contains("deploy"), "{list}");
     assert!(f.lib().join("deploy.scrippo").is_symlink());
-    assert!(f.project.join(".scrippo/.scrippolib/installs/util/content/install.json").is_file());
+    assert!(f.project.join(".scrippo/.bloat/installs/util/content/install.json").is_file());
     assert!(!f.project.join("deploy.scrippo").exists());
     let info = f.ok(&["info", "util"]);
     assert!(info.contains("version:     1.0.0") && info.contains("source:      registry"), "{info}");
     assert!(!info.contains("kind:"), "{info}");
-    f.fails(&["install", "util"], "use `scrippolib update util`");
+    f.fails(&["install", "util"], "use `bloat update util`");
 
     assert!(f.ok(&["update", "util"]).contains("up to date"));
     registry.entry("util", "1.1.0", "util() -> \"two\"\n");
@@ -344,7 +371,7 @@ fn install_hooks_run_around_publication() {
     )
     .unwrap();
     let log = f.root.join("hooks.log");
-    let output = Command::new(env!("CARGO_BIN_EXE_scrippolib-core"))
+    let output = Command::new(env!("CARGO_BIN_EXE_bloat-core"))
         .current_dir(&f.project)
         .env("SCRIPPO_HOME", &f.home)
         .env("LOG", &log)
@@ -362,7 +389,7 @@ fn help_and_version() {
     for command in ["init", "new", "edit", "delete", "install", "update", "uninstall", "list", "info", "configure"] {
         assert!(help.contains(command), "{command}: {help}");
     }
-    assert!(f.ok(&["--version"]).starts_with("scrippolib "));
+    assert!(f.ok(&["--version"]).starts_with("bloat "));
     assert!(f.ok(&["install", "--help"]).contains("--global"));
 }
 
@@ -442,7 +469,7 @@ fn simultaneous_installs_do_not_merge_or_overwrite_each_other() {
     f.init();
     let repo = Repo::new(&f);
     let start = || {
-        Command::new(env!("CARGO_BIN_EXE_scrippolib-core"))
+        Command::new(env!("CARGO_BIN_EXE_bloat-core"))
             .current_dir(&f.project)
             .env("SCRIPPO_HOME", &f.home)
             .args(["install", repo.path()])
@@ -479,16 +506,16 @@ fn existing_files_and_installations_are_never_overwritten_or_removed() {
 
 #[test]
 fn the_scrippo_wrapper_validates_arguments_then_delegates_to_core() {
-    // The wrapper is cli/scrippolib.scrippo compiled by scrippo-core; skip when that is not built.
+    // The wrapper is cli/bloat.scrippo compiled by scrippo-core; skip when that is not built.
     let compiler = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scriptopotamus/target/debug/scrippo-core");
     if !compiler.exists() {
         return;
     }
     let f = Fixture::new();
-    let wrapper = f.root.join("scrippolib");
+    let wrapper = f.root.join("bloat");
     let compiled = Command::new(&compiler)
         .arg("-c")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("cli/scrippolib.scrippo"))
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("cli/bloat.scrippo"))
         .output()
         .unwrap();
     assert!(compiled.status.success(), "{}", text(&compiled));
@@ -498,13 +525,13 @@ fn the_scrippo_wrapper_validates_arguments_then_delegates_to_core() {
             .arg(&wrapper)
             .args(args)
             .current_dir(&f.project)
-            .env("SCRIPPOLIB_CORE", env!("CARGO_BIN_EXE_scrippolib-core"))
+            .env("BLOAT_CORE", env!("CARGO_BIN_EXE_bloat-core"))
             .env("SCRIPPO_HOME", &f.home)
-            .env("SCRIPPOLIB_CONFIG", f.root.join("scrippolib.config"))
+            .env("BLOAT_CONFIG", f.root.join("bloat.config"))
             .output()
             .unwrap()
     };
-    assert!(text(&run(&["--version"])).starts_with("scrippolib "));
+    assert!(text(&run(&["--version"])).starts_with("bloat "));
     let help = text(&run(&["--help"]));
     for command in ["init", "new", "edit", "delete", "install", "update", "uninstall", "list", "info", "configure"] {
         assert!(help.contains(command), "{command}: {help}");
@@ -540,7 +567,7 @@ fn the_scrippo_wrapper_validates_arguments_then_delegates_to_core() {
 #[test]
 fn new_creates_one_kind_of_file_locally_and_globally() {
     let f = Fixture::new();
-    f.fails(&["new", "mylib"], "run `scrippolib init`");
+    f.fails(&["new", "mylib"], "run `bloat init`");
     f.init();
     f.ok(&["new", "mylib"]);
     let file = fs::read_to_string(f.lib().join("mylib.scrippo")).unwrap();
@@ -582,7 +609,7 @@ fn new_opens_the_configured_editor_and_keeps_files_when_it_fails() {
     fs::set_permissions(&editor, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(&config, format!("editor='{}' --wait\n", editor.display())).unwrap();
     let run = |args: &[&str], status: &str| {
-        Command::new(env!("CARGO_BIN_EXE_scrippolib-core"))
+        Command::new(env!("CARGO_BIN_EXE_bloat-core"))
             .current_dir(&f.project)
             .env("SCRIPPO_HOME", &f.home)
             .env("SCRIPPO_CONFIG", &config)
@@ -628,10 +655,10 @@ fn new_files_are_installable_as_they_are() {
 fn answer(f: &Fixture, args: &[&str], input: &str) -> Output {
     use std::io::Write;
     use std::process::Stdio;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_scrippolib-core"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bloat-core"))
         .current_dir(&f.project)
         .env("SCRIPPO_HOME", &f.home)
-        .env("SCRIPPOLIB_CONFIG", f.root.join("scrippolib.config"))
+        .env("BLOAT_CONFIG", f.root.join("bloat.config"))
         .env("SCRIPPO_CONFIG", f.root.join("scrippo.config"))
         .args(args)
         .stdin(Stdio::piped())
@@ -693,7 +720,7 @@ fn a_file_is_listed_once_when_run_from_inside_the_lib() {
     let f = Fixture::new();
     f.init();
     f.ok(&["new", "solo"]);
-    let output = Command::new(env!("CARGO_BIN_EXE_scrippolib-core"))
+    let output = Command::new(env!("CARGO_BIN_EXE_bloat-core"))
         .current_dir(f.lib())
         .env("SCRIPPO_HOME", &f.home)
         .args(["delete", "solo"])
@@ -717,7 +744,7 @@ fn edit_and_delete_leave_installed_files_alone() {
         for args in [&[command, "util"][..], &[command, "deploy"], &[command, "-g", "deploy"]] {
             let out = answer(&f, args, "y\n");
             assert!(!out.status.success(), "{args:?}: {}", text(&out));
-            assert!(text(&out).contains("was installed by scrippolib"), "{args:?}: {}", text(&out));
+            assert!(text(&out).contains("was installed by bloat"), "{args:?}: {}", text(&out));
         }
     }
     assert!(f.lib().join("util.scrippo").exists());
@@ -727,7 +754,7 @@ fn edit_and_delete_leave_installed_files_alone() {
 
 #[cfg(unix)]
 #[test]
-fn edit_opens_the_scrippolib_editor_over_scrippos_and_asks_between_matches() {
+fn edit_opens_the_bloat_editor_over_scrippos_and_asks_between_matches() {
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
     f.init();
@@ -771,7 +798,7 @@ fn a_detected_editor_is_not_opened_without_a_terminal() {
     assert!(out.status.success(), "{}", text(&out));
     let out = answer(&f, &["edit", "quiet"], "");
     assert!(!out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("scrippolib configure editor="), "{}", text(&out));
+    assert!(text(&out).contains("bloat configure editor="), "{}", text(&out));
 }
 
 #[test]
@@ -828,8 +855,8 @@ fn installs_from_earlier_versions_can_be_listed_and_uninstalled() {
     let list = f.ok(&["list"]);
     assert!(list.contains("util") && list.contains("deploy"), "{list}");
     assert!(f.ok(&["info", "util"]).contains("version:     1.0.0"));
-    f.fails(&["edit", "util"], "was installed by scrippolib");
-    f.fails(&["delete", "deploy"], "was installed by scrippolib");
+    f.fails(&["edit", "util"], "was installed by bloat");
+    f.fails(&["delete", "deploy"], "was installed by bloat");
     f.ok(&["uninstall", "util"]);
     f.ok(&["uninstall", "deploy"]);
     assert!(!f.lib().join("util.bash").exists());
@@ -852,11 +879,45 @@ fn updating_an_install_from_an_earlier_version_moves_it_to_the_new_layout() {
     assert!(!f.lib().join("util.bash").exists());
     assert!(f.lib().join("util.scrippo").is_symlink());
     assert_eq!(compiled_output(&f.project.join("deploy.scrippo"), &["deploy"]), "new\n");
-    let store = f.project.join(".scrippo/.scrippolib");
-    assert!(store.join("installs/kit").is_dir() && store.join("installs/kit-2").is_dir());
-    assert!(!store.join("packages/kit").exists() && !store.join("scripts/kit").exists());
+    let new_store = f.project.join(".scrippo/.bloat");
+    assert!(new_store.join("installs/kit").is_dir() && new_store.join("installs/kit-2").is_dir());
+    let old_store = f.project.join(".scrippo/.scrippolib");
+    assert!(!old_store.join("packages/kit").exists() && !old_store.join("scripts/kit").exists());
     assert_eq!(f.ok(&["list"]).matches("2.0.0").count(), 2);
     f.ok(&["uninstall", "util"]);
     f.ok(&["uninstall", "deploy"]);
     assert_eq!(f.ok(&["list"]), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn updating_a_snapshot_from_before_the_rename_moves_it_to_the_bloat_store() {
+    let f = Fixture::new();
+    f.init();
+    let registry = f.registry();
+    registry.entry("util", "1.0.0", "@import helper\n.()\n  helper\n");
+    fs::write(registry.0.join("util/helper.scrippo"), "helper() -> previous\n").unwrap();
+    f.ok(&["install", "util"]);
+
+    let root = f.project.join(".scrippo");
+    let old_store = root.join(".scrippolib");
+    let new_store = root.join(".bloat");
+    fs::rename(&new_store, &old_store).unwrap();
+    let public = f.lib().join("util.scrippo");
+    fs::remove_file(&public).unwrap();
+    std::os::unix::fs::symlink(
+        "../.scrippolib/installs/util/content/source/util/util.scrippo",
+        &public,
+    )
+    .unwrap();
+
+    assert!(f.ok(&["list"]).contains("1.0.0"));
+    f.fails(&["edit", "util"], "was installed by bloat");
+    assert_eq!(compiled_output(&public, &[]), "previous\n");
+
+    registry.entry("util", "2.0.0", ".() -> current\n");
+    assert!(f.ok(&["update", "util"]).contains("updated util@2.0.0"));
+    assert!(!old_store.join("installs/util").exists());
+    assert!(new_store.join("installs/util").is_dir());
+    assert_eq!(compiled_output(&public, &[]), "current\n");
 }

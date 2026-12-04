@@ -1,4 +1,4 @@
-//! `scrippolib new`: create a scrippo file.
+//! `bloat new`: create a scrippo file.
 use anyhow::{Context, Result, bail};
 use scriptopotamus::paths;
 use std::path::PathBuf;

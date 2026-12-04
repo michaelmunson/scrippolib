@@ -1,15 +1,15 @@
 [package]
-name = "scrippolib"
+name = "bloat"
 version = "1.0.0"
 edition = "2024"
 description = "Package manager for scrippo files"
 
 [lib]
-name = "scrippolib"
+name = "bloat"
 path = "src/lib.rs"
 
 [[bin]]
-name = "scrippolib-core"
+name = "bloat-core"
 path = "src/main.rs"
 
 [dependencies]

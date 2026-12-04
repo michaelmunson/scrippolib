@@ -1,26 +1,39 @@
-# scrippolib
+# bloat
 
 
 The package manager for [scrippo](../scriptopotamus) files. It replaces the
-`scrippo -i` / `-ls` / `-rm` commands, and it now owns `scrippo -n` as `scrippolib new`.
+`scrippo -i` / `-ls` / `-rm` commands, and it now owns `scrippo -n` as `bloat new`.
+
+## Install
 
 ```bash
-scrippolib init                         # create .scrippo in this directory
-scrippolib new <name> [-g]              # create a starter file in lib, open your editor
-scrippolib edit <name> [-g]             # open a file you wrote
-scrippolib delete <name> [-g]           # delete one, after asking
-scrippolib install <name> [-g]          # registry name, Git URL/repository, or directory
-scrippolib update [<name>] [-g]         # one install, or everything in the scope
-scrippolib uninstall <name> [-g]
-scrippolib list [-g]
-scrippolib info <name> [-g]             # installed metadata, else the registry's entry
-scrippolib configure [<key>=<value>]    # print / set settings: registry, editor
-scrippolib --help
-scrippolib --version
+curl -fsSL https://raw.githubusercontent.com/michaelmunson/bloat/main/install.sh | bash
+```
+
+The installer uses Git, Make, and a Rust toolchain with a native linker. It builds
+the Scriptopotamus compiler it needs and installs `bloat` and `bloat-core` into
+`~/.local/bin`. Pass `INSTALL_DIR` to Bash to choose a different directory and add
+that directory to `PATH` if needed.
+
+## Usage
+
+```bash
+bloat init                         # create .scrippo in this directory
+bloat new <name> [-g]              # create a starter file in lib, open your editor
+bloat edit <name> [-g]             # open a file you wrote
+bloat delete <name> [-g]           # delete one, after asking
+bloat install <name> [-g]          # registry name, Git URL/repository, or directory
+bloat update [<name>] [-g]         # one install, or everything in the scope
+bloat uninstall <name> [-g]
+bloat list [-g]
+bloat info <name> [-g]             # installed metadata, else the registry's entry
+bloat configure [<key>=<value>]    # print / set settings: registry, editor
+bloat --help
+bloat --version
 ```
 
 `-g` / `--global` targets `~/.scrippo` (or `SCRIPPO_HOME`); without it, `new` and `install`
-write to the nearest initialized project's `.scrippo/lib` (run `scrippolib init` first).
+write to the nearest initialized project's `.scrippo/lib` (run `bloat init` first).
 
 ## One kind of file
 
@@ -58,7 +71,7 @@ about each. Installed files are refused; use `update` and `uninstall` for those.
 
 `new` and `edit` use the first of:
 
-1. `scrippolib configure editor=<command>` (for example `editor=nvim` or `editor='code --wait'`;
+1. `bloat configure editor=<command>` (for example `editor=nvim` or `editor='code --wait'`;
    `editor=` unsets it)
 2. scrippo's own `editor` setting (`scrippo --configure editor=...`)
 3. `nvim`, then `$VISUAL`, `$EDITOR`, `vim`, `vi` and `nano`
@@ -68,28 +81,28 @@ interactive terminal; otherwise `new` just creates the file.
 
 ## Registry
 
-The default registry is <https://github.com/michaelmunson/scrippolib-registry>; change it with
-`scrippolib configure registry=<url>` (a Git URL or a directory). It is a repository of
+The default registry is <https://github.com/michaelmunson/bloat-registry>; change it with
+`bloat configure registry=<url>` (a Git URL or a directory). It is a repository of
 `.scrippo` files with `@info`, in any layout. Registries
 are not tagged: an entry's version is its `@info --version` on the default branch, and `update`
 installs it when that version is higher than the installed one.
 
-Settings are stored in `$SCRIPPO_HOME/scrippolib.config` (override the path with
-`SCRIPPOLIB_CONFIG`).
+Settings are stored in `$SCRIPPO_HOME/bloat.config` (override the path with
+`BLOAT_CONFIG`).
 
 ## Build
 
-`scrippolib` is a scrippo script, like `scrippo` itself: [cli/scrippolib.scrippo](cli/scrippolib.scrippo)
+`bloat` is a scrippo script, like `scrippo` itself: [cli/bloat.scrippo](cli/bloat.scrippo)
 declares the commands, options and usage text, and `make build` compiles it to
-`target/debug/scrippolib`, a bash script that validates its arguments and then execs
-`scrippolib-core`, the Rust binary doing the work (found next to it; override with
-`SCRIPPOLIB_CORE`). Both must sit side by side, as `make install` arranges.
+`target/debug/bloat`, a bash script that validates its arguments and then execs
+`bloat-core`, the Rust binary doing the work (found next to it; override with
+`BLOAT_CORE`). Both must sit side by side, as `make install` arranges.
 
 ```bash
 make build      # cargo build + compile the wrapper (needs ../scriptopotamus built: make build there)
 make test
-make install    # /usr/local/bin/scrippolib and scrippolib-core
+make install    # /usr/local/bin/bloat and bloat-core
 ```
 
-`scrippolib-core` depends on the `scriptopotamus` crate (the scrippo compiler) by path, so
+`bloat-core` depends on the `scriptopotamus` crate (the scrippo compiler) by path, so
 `../scriptopotamus` must be checked out next to this repository.

@@ -1,11 +1,11 @@
-//! scrippolib settings, stored as `key=value` lines in `$SCRIPPO_HOME/scrippolib.config`
-//! (override the path with `SCRIPPOLIB_CONFIG`).
+//! bloat settings, stored as `key=value` lines in `$SCRIPPO_HOME/bloat.config`
+//! (override the path with `BLOAT_CONFIG`).
 use anyhow::{Context, Result, bail};
 use scriptopotamus::paths;
 use std::fs;
 use std::path::PathBuf;
 
-pub const DEFAULT_REGISTRY: &str = "https://github.com/michaelmunson/scrippolib-registry";
+pub const DEFAULT_REGISTRY: &str = "https://github.com/michaelmunson/bloat-registry";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -24,16 +24,22 @@ impl Default for Config {
 }
 
 pub fn config_path() -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("SCRIPPOLIB_CONFIG") {
+    if let Some(path) = std::env::var_os("BLOAT_CONFIG") {
         return Ok(PathBuf::from(path));
     }
-    Ok(paths::scrippo_home()?.join("scrippolib.config"))
+    Ok(paths::scrippo_home()?.join("bloat.config"))
 }
 
 impl Config {
     pub fn load() -> Result<Self> {
-        let path = config_path()?;
+        let mut path = config_path()?;
         let mut config = Self::default();
+        if !path.exists() && std::env::var_os("BLOAT_CONFIG").is_none() {
+            path = match std::env::var_os("SCRIPPOLIB_CONFIG") {
+                Some(path) => PathBuf::from(path),
+                None => path.with_file_name("scrippolib.config"),
+            };
+        }
         if !path.exists() {
             return Ok(config);
         }

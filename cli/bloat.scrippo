@@ -1,18 +1,18 @@
-#? Install and manage scrippo files (a wrapper around scrippolib-core)
+#? Install and manage scrippo files (a wrapper around bloat-core)
 core()
-  local bin="${SCRIPPOLIB_CORE:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/scrippolib-core}"
-  [[ -x $bin ]] || bin=scrippolib-core
+  local bin="${BLOAT_CORE:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/bloat-core}"
+  [[ -x $bin ]] || bin=bloat-core
   "$bin" "$@"
 
 if [[ ${1-} == -V || ${1-} == --version ]]
   core --version
   exit 0
 
-#? Initialize a new scrippolib project (creates .scrippo here)
+#? Initialize a new bloat project (creates .scrippo here)
 .init()
   core init
 
-#? Create a file in .scrippo/lib (needs `scrippolib init`) and open it in your editor
+#? Create a file in .scrippo/lib (needs `bloat init`) and open it in your editor
 .new(
   name
   #? Create in ~/.scrippo/lib (or SCRIPPO_HOME) instead of the current project

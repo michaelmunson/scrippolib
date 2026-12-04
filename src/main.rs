@@ -1,16 +1,16 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use scriptopotamus::paths;
-use scrippolib::authored;
-use scrippolib::config::{self, Config};
-use scrippolib::install::{self, Outcome, Request};
-use scrippolib::source::{self, Target};
-use scrippolib::{editor, registry, store, table};
+use bloat::authored;
+use bloat::config::{self, Config};
+use bloat::install::{self, Outcome, Request};
+use bloat::source::{self, Target};
+use bloat::{editor, registry, store, table};
 use std::io::Write;
 use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
-#[command(name = "scrippolib", version, about = "Package manager for scrippo files")]
+#[command(name = "bloat", version, about = "Package manager for scrippo files")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -18,7 +18,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Initialize a new scrippolib project (creates .scrippo here)
+    /// Initialize a new bloat project (creates .scrippo here)
     Init,
     /// Create a file in .scrippo/lib and open it in your editor
     New {
@@ -85,7 +85,7 @@ enum Command {
 
 fn main() {
     if let Err(err) = run(Cli::parse()) {
-        eprintln!("scrippolib: {err:#}");
+        eprintln!("bloat: {err:#}");
         std::process::exit(1);
     }
 }
@@ -98,7 +98,7 @@ fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::New { name, global } => {
-            let path = scrippolib::create::create(global, &name)?;
+            let path = bloat::create::create(global, &name)?;
             println!("created {}", path.display());
             editor::open(&path)
                 .with_context(|| format!("created {}, but could not edit it", path.display()))?;
@@ -174,7 +174,7 @@ fn run_update(name: Option<&str>, global: bool) -> Result<()> {
             }
             Err(err) => {
                 failed += 1;
-                eprintln!("scrippolib: {}: {err:#}", update.label);
+                eprintln!("bloat: {}: {err:#}", update.label);
             }
         }
     }
@@ -232,7 +232,7 @@ fn run_info(name: &str, global: bool) -> Result<()> {
         field("license", metadata.license.as_deref());
         field("repository", metadata.repository.as_deref());
         println!("source:      registry {}", config.registry);
-        println!("installed:   no (scrippolib install {name})");
+        println!("installed:   no (bloat install {name})");
     }
     Ok(())
 }
@@ -246,7 +246,7 @@ fn run_edit(name: &str, global: bool) -> Result<()> {
     };
     if !editor::open(&file)? {
         bail!(
-            "no editor to open {} (set one with `scrippolib configure editor=<command>`)",
+            "no editor to open {} (set one with `bloat configure editor=<command>`)",
             file.display()
         );
     }

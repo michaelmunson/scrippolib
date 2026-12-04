@@ -1,6 +1,6 @@
 #! /usr/bin/env scrippo
 @info
-     --name scrippolib-internal
+     --name bloat-internal
      --version 1.0.0
      --description "description"
      --autoload enable

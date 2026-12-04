@@ -1,4 +1,4 @@
-//! `scrippolib`: install, update and remove scrippo files.
+//! `bloat`: install, update and remove scrippo files.
 pub mod authored;
 pub mod config;
 pub mod create;
