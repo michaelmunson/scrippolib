@@ -49,16 +49,21 @@ still searched. `--package` and `--script` in `@info` are accepted and ignored.
   a directory whose name is also a valid registry name.
 * `install --tag <version>` pins a stable Git tag (`1.2.3` or `v1.2.3`).
 
-Every `.scrippo` file whose `@info` declares `--name` and `--version` is installed: the source
-tree is kept, and `<name>.scrippo` in the lib links into it. `@hook pre-install` /
-`post-install` run, and a failed install or update leaves the previous state intact. Imports
-are resolved when a file is run or imported, not at install time. An installed file looks
-first at what came with it (its own directory, then the source's root, `packages/` and
-`.scrippo/lib/`).
+From a Git repository or directory, Bloat installs every `.scrippo` file whose `@info`
+declares `--name` and `--version`. A registry name selects one entry. Bloat compiles each
+entry and stores its Bash in `content/compiled/`. It keeps the original source and the
+files reached through `@import` within the staged source in `content/source/`, preserving
+their relative paths. The lib's `<name>.scrippo` link points into that bundle, so it can
+still be run or imported as source.
+
+Use `@import` to include a file from your source. This also includes nested imports,
+glob matches, and imports in install hooks. Files opened at runtime must be made available
+by the script or its caller. Installed files can also import libraries already available
+in the project or global lib. A failed install or update leaves the previous state intact.
 
 Packages and scripts installed by earlier versions keep working with `list`, `info`,
-`update` and `uninstall`. Updating one turns it into a linked source file where it already
-is, so a compiled `<name>.bash` becomes `<name>.scrippo`.
+`update` and `uninstall`. Updating to a newer version creates a bundle and publishes a
+`<name>.scrippo` link in the original destination.
 
 ## Your own files
 

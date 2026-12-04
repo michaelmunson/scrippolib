@@ -144,7 +144,7 @@ fn execute(origin: &Origin, global: bool, replacing: Option<&Group>) -> Result<O
         .prefix("bloat-")
         .tempdir()
         .context("failed to create a temporary directory")?;
-    let source = temp.path().join("source");
+    let source = temp.path().canonicalize()?.join("source");
     fs::create_dir_all(&source)?;
     let staged = source::stage(&origin.repository, &origin.revision, temp.path(), &source)?;
     let selected = source::select_entries(
@@ -211,7 +211,7 @@ fn execute(origin: &Origin, global: bool, replacing: Option<&Group>) -> Result<O
         }
     };
 
-    // Prepare: copy the staged tree beside its destination and run pre-install hooks.
+    // Prepare the bundle beside its destination before publishing it.
     fs::create_dir_all(&destination)?;
     let destination = destination.canonicalize()?;
     fs::create_dir_all(&root)?;
@@ -221,8 +221,8 @@ fn execute(origin: &Origin, global: bool, replacing: Option<&Group>) -> Result<O
         .tempdir_in(&destination)?;
     let content = scratch.path().join("content");
     let content_source = content.join("source");
-    source::copy_tree(&source, &content_source)?;
-    run_install_hooks(&content_source, &selected, "pre-install")?;
+    let hooks = prepare_bundle(&source, &root, &content, &selected)?;
+    run_install_hooks(&content_source, &hooks, "pre-install")?;
 
     let manifest = Manifest {
         repository: origin.repository.clone(),
@@ -312,7 +312,7 @@ fn execute(origin: &Origin, global: bool, replacing: Option<&Group>) -> Result<O
         publication.files.push(public);
     }
 
-    run_install_hooks(&repo_dir.join("content/source"), &selected, "post-install")?;
+    run_install_hooks(&repo_dir.join("content/source"), &hooks, "post-install")?;
 
     publication.committed = true;
     Ok(Outcome::Installed(Installed {
@@ -335,30 +335,115 @@ fn directory_tag(entries: &[Entry]) -> Result<String> {
     Ok(source::version_string(version))
 }
 
-/// Run each entry's `@hook <phase>` blocks. A hook runs as its own script made from the
-/// entry's `@import` lines and the hook body, with the source tree as the working directory.
-fn run_install_hooks(source: &Path, entries: &[Entry], phase: &str) -> Result<()> {
+struct InstallHook {
+    entry: PathBuf,
+    phase: String,
+    bash: String,
+}
+
+fn prepare_bundle(
+    source: &Path,
+    root: &Path,
+    content: &Path,
+    entries: &[Entry],
+) -> Result<Vec<InstallHook>> {
+    let compiled = content.join("compiled");
+    fs::create_dir_all(&compiled)?;
+    let mut files = BTreeSet::new();
+    let mut hooks = Vec::new();
     for entry in entries {
         let file = source.join(&entry.relative);
         let program = scriptopotamus::parse::parse_file(&file)?;
-        let imports: Vec<Stmt> = program
-            .body
-            .iter()
-            .filter(|stmt| matches!(stmt, Stmt::MacroCall { name, .. } if name == "import"))
-            .cloned()
-            .collect();
         for stmt in &program.body {
             let Stmt::Hook { name, body, .. } = stmt else {
                 continue;
             };
-            if name != phase {
+            if !scriptopotamus::parse::is_install_hook(name) {
                 continue;
             }
-            let mut script = imports.clone();
+            // Hooks inherit the entry's top-level imports and may import their own files.
+            let mut script: Vec<_> = program
+                .body
+                .iter()
+                .filter(|stmt| matches!(stmt, Stmt::MacroCall { name, .. } if name == "import"))
+                .cloned()
+                .collect();
             script.extend(body.iter().cloned());
-            let bash = scriptopotamus::compile_program(&file, Program { body: script })?;
-            run_hook_script(&file, &entry.relative, source, phase, &bash)?;
+            let hook =
+                scriptopotamus::compile_for_install(&file, Program { body: script }, source, root)
+                    .with_context(|| {
+                        format!(
+                            "failed to compile @hook {name} in {}",
+                            entry.relative.display()
+                        )
+                    })?;
+            files.extend(hook.imports);
+            hooks.push(InstallHook {
+                entry: entry.relative.clone(),
+                phase: name.clone(),
+                bash: hook.bash,
+            });
         }
+        let program = scriptopotamus::compile_for_install(&file, program, source, root)
+            .with_context(|| format!("failed to compile {}", entry.relative.display()))?;
+        write_compiled(
+            &compiled.join(format!("{}.bash", entry.info.name)),
+            &entry.relative,
+            &program.bash,
+        )?;
+        files.extend(program.imports);
+        files.insert(entry.relative.clone());
+    }
+    for relative in files {
+        let target = content.join("source").join(&relative);
+        fs::create_dir_all(target.parent().unwrap())?;
+        fs::copy(source.join(&relative), &target)
+            .with_context(|| format!("failed to copy {}", relative.display()))?;
+    }
+    Ok(hooks)
+}
+
+fn write_compiled(path: &Path, entry: &Path, bash: &str) -> Result<()> {
+    let shebang = "#!/usr/bin/env bash\n";
+    let body = bash.strip_prefix(shebang).unwrap_or(bash);
+    // Set the original file for here and config, even when the bundle has moved.
+    let mut output = shebang.as_bytes().to_vec();
+    output.extend_from_slice(
+        br#"_SCRIPPO_FILE=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../source" && pwd -P)/'"#,
+    );
+    for (index, part) in entry.iter().enumerate() {
+        if index > 0 {
+            output.push(b'/');
+        }
+        for &byte in part.as_encoded_bytes() {
+            if byte == b'\'' {
+                output.extend_from_slice(br"'\''");
+            } else {
+                output.push(byte);
+            }
+        }
+    }
+    output.extend_from_slice(b"' || exit 1\nexport _SCRIPPO_FILE\n");
+    output.extend_from_slice(body.as_bytes());
+    fs::write(path, output)?;
+    source::checked(Command::new("bash").arg("-n").arg(path))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
+fn run_install_hooks(source: &Path, hooks: &[InstallHook], phase: &str) -> Result<()> {
+    for hook in hooks.iter().filter(|hook| hook.phase == phase) {
+        run_hook_script(
+            &source.join(&hook.entry),
+            &hook.entry,
+            source,
+            phase,
+            &hook.bash,
+        )?;
     }
     Ok(())
 }

@@ -367,7 +367,12 @@ fn install_hooks_run_around_publication() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join("hooked.scrippo"),
-        "@info\n  --name hooked --version 1.0.0 --package\n@hook pre-install\n  echo pre >> \"$LOG\"\n@hook post-install\n  echo post >> \"$LOG\"\nhooked() -> \"h\"\n",
+        "@info\n  --name hooked --version 1.0.0 --package\n@hook pre-install\n  @import ./hook-helper.bash\n  log_phase pre\n@hook post-install\n  [[ -L $PUBLIC ]] || exit 1\n  echo post >> \"$LOG\"\nhooked() -> \"h\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("hook-helper.bash"),
+        "log_phase() { echo \"$1\" >> \"$LOG\"; }\n",
     )
     .unwrap();
     let log = f.root.join("hooks.log");
@@ -375,11 +380,16 @@ fn install_hooks_run_around_publication() {
         .current_dir(&f.project)
         .env("SCRIPPO_HOME", &f.home)
         .env("LOG", &log)
+        .env("PUBLIC", f.lib().join("hooked.scrippo"))
         .args(["install", dir.to_str().unwrap()])
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", text(&output));
     assert_eq!(fs::read_to_string(log).unwrap(), "pre\npost\n");
+    let content = f.project.join(".scrippo/.bloat/installs/hooked/content");
+    assert!(content.join("source/hook-helper.bash").is_file());
+    let bash = fs::read_to_string(content.join("compiled/hooked.bash")).unwrap();
+    assert!(!bash.contains("log_phase"));
 }
 
 #[test]
@@ -434,6 +444,84 @@ fn an_installed_file_imports_what_came_with_its_source() {
     let app = f.project.join("app.scrippo");
     fs::write(&app, "@import greet\n").unwrap();
     assert_eq!(compiled_output(&app, &["greet"]), "dependency\n");
+}
+
+#[test]
+fn a_registry_bundle_keeps_its_imports_and_runs_from_the_stored_bash() {
+    let f = Fixture::new();
+    f.init();
+    let registry = f.registry();
+    registry.entry("tools", "0.2.0", "@import ./helpers/*.bash\n");
+    let helpers = registry.0.join("tools/helpers");
+    fs::create_dir(&helpers).unwrap();
+    fs::write(helpers.join("one.bash"), "one() { echo one; }\n").unwrap();
+    fs::write(helpers.join("two.bash"), "two() { echo two; }\n").unwrap();
+    fs::write(helpers.join("notes.txt"), "unrelated").unwrap();
+    registry.entry("unrelated", "1.0.0", "unused() -> unused\n");
+
+    let entry_dir = registry.0.join("app's files");
+    fs::create_dir(&entry_dir).unwrap();
+    let source = "@info\n  --name app --version 1.0.0\n\
+                  @import tools\n\
+                  @import scrippo/path\n\
+                  @import ./sibling.scrippo --as .sibling\n\
+                  .show()\n  @import ./extra.scrippo\n  one\n  two\n  extra\n  here\n";
+    fs::write(entry_dir.join("app.scrippo"), source).unwrap();
+    fs::write(entry_dir.join("sibling.scrippo"), ".() -> sibling\n").unwrap();
+    fs::write(entry_dir.join("extra.scrippo"), "extra() -> extra\n").unwrap();
+    fs::write(registry.0.join("README.md"), "unrelated").unwrap();
+    f.ok(&["install", "app"]);
+
+    let content = f.project.join(".scrippo/.bloat/installs/app/content");
+    let bundle = content.join("source");
+    assert_eq!(fs::read_to_string(f.lib().join("app.scrippo")).unwrap(), source);
+    for relative in [
+        "app's files/extra.scrippo",
+        "app's files/sibling.scrippo",
+        "tools/tools.scrippo",
+        "tools/helpers/one.bash",
+        "tools/helpers/two.bash",
+    ] {
+        assert!(bundle.join(relative).is_file(), "missing {relative}");
+    }
+    for relative in ["README.md", "unrelated", "tools/helpers/notes.txt"] {
+        assert!(!bundle.join(relative).exists(), "unexpected {relative}");
+    }
+    assert!(!f.lib().join("tools.scrippo").exists());
+
+    let consumer = f.project.join("consumer.scrippo");
+    fs::write(&consumer, "@import app\n").unwrap();
+    assert_eq!(compiled_output(&consumer, &["sibling"]), "sibling\n");
+    let output = Command::new("bash")
+        .current_dir(&f.project)
+        .args([content.join("compiled/app.bash").as_path(), Path::new("show")])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        text(&output),
+        format!("one\ntwo\nextra\n{}\n", bundle.join("app's files").display())
+    );
+
+    fs::write(
+        entry_dir.join("app.scrippo"),
+        "@info\n  --name app --version 2.0.0\n@import ./missing.scrippo\n",
+    )
+    .unwrap();
+    f.fails(&["update", "app"], "@import: file not found");
+    assert_eq!(fs::read_to_string(f.lib().join("app.scrippo")).unwrap(), source);
+    assert_eq!(compiled_output(&consumer, &["sibling"]), "sibling\n");
+
+    fs::write(
+        entry_dir.join("app.scrippo"),
+        "@info\n  --name app --version 2.0.0\n.() -> updated\n",
+    )
+    .unwrap();
+    f.ok(&["update", "app"]);
+    assert_eq!(compiled_output(&f.lib().join("app.scrippo"), &[]), "updated\n");
+    assert!(!bundle.join("tools").exists());
+    f.ok(&["uninstall", "app"]);
+    assert!(!content.exists());
 }
 
 #[cfg(unix)]
@@ -903,6 +991,7 @@ fn updating_a_snapshot_from_before_the_rename_moves_it_to_the_bloat_store() {
     let old_store = root.join(".scrippolib");
     let new_store = root.join(".bloat");
     fs::rename(&new_store, &old_store).unwrap();
+    fs::remove_dir_all(old_store.join("installs/util/content/compiled")).unwrap();
     let public = f.lib().join("util.scrippo");
     fs::remove_file(&public).unwrap();
     std::os::unix::fs::symlink(

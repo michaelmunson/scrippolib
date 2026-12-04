@@ -347,21 +347,6 @@ fn snapshot_directory(root: &Path, destination: &Path) -> Result<Vec<PathBuf>> {
     Ok(entries)
 }
 
-/// Copy a staged tree (regular files and directories only; permissions are preserved).
-pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
-    fs::create_dir_all(to)?;
-    for item in fs::read_dir(from)? {
-        let item = item?;
-        let target = to.join(item.file_name());
-        if item.file_type()?.is_dir() {
-            copy_tree(&item.path(), &target)?;
-        } else {
-            fs::copy(item.path(), &target)?;
-        }
-    }
-    Ok(())
-}
-
 pub fn git(directory: &Path, args: &[&str]) -> Result<Output> {
     checked(Command::new("git").arg("-C").arg(directory).args(args))
 }
